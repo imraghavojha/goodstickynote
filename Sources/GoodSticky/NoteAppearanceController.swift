@@ -4,6 +4,8 @@ final class NoteAppearanceController: NSViewController {
     let noteID: UUID
     var swatches: [SwatchButton] = []
     let percentage = label("", size: 11, color: secondaryInk)
+    /// The color under the pointer, to be tried on the note, or nil once the pointer leaves.
+    var onTry: ((NoteTheme?) -> Void)?
     init(noteID: UUID) { self.noteID = noteID; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { fatalError() }
     override func loadView() {
@@ -20,6 +22,7 @@ final class NoteAppearanceController: NSViewController {
                 NoteStore.shared.update(self.noteID) { $0.themeID = theme.id }
                 self.swatches.forEach { $0.selected = $0.theme.id == theme.id }
             }
+            swatch.onHover = { [weak self] in self?.onTry?($0 ? theme : nil) }
             view.addSubview(swatch); swatches.append(swatch)
         }
         let title = label("Opacity", size: 12); title.frame = NSRect(x: 16, y: 40, width: 100, height: 16); view.addSubview(title)

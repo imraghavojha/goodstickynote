@@ -12,10 +12,9 @@ final class LibraryController: NSWindowController, NSSearchFieldDelegate, NSWind
     let scroll = NSScrollView()
     let search = NSSearchField()
     let heading = label("Notes", size: 20, weight: .bold)
-    let count = label("", size: 11, color: secondaryInk)
     let filter = NSSegmentedControl(labels: ["On Desktop", "Hidden", "All"], trackingMode: .selectOne, target: nil, action: nil)
     let empty = EmptyStateView()
-    let hint = label("", size: 11, color: tertiaryInk)
+    private var newButton: NSButton?
     /// Every note in the current list. Only rows near the visible part have a card.
     private(set) var rows: [StickyNote] = []
     private var realized: [UUID: NoteCard] = [:]
@@ -37,25 +36,20 @@ final class LibraryController: NSWindowController, NSSearchFieldDelegate, NSWind
         filter.selectedSegment = 0; filter.target = self; filter.action = #selector(filterChanged); filter.segmentDistribution = .fillEqually
         let new = NSButton(title: "New Note", image: symbol("square.and.pencil", size: 12, weight: .semibold) ?? NSImage(), target: self, action: #selector(newNote))
         new.imagePosition = .imageLeading; new.bezelStyle = .rounded; new.controlSize = .regular; new.keyEquivalent = "n"; new.keyEquivalentModifierMask = .command
-        new.toolTip = "New note (⌘N)"
+        newButton = new
         let settings = IconButton("Preferences", symbol: "gearshape", size: 13) { AppDelegate.shared.showPreferences() }
-        let separator = SeparatorLine()
         scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.documentView = grid
         scroll.automaticallyAdjustsContentInsets = false; scroll.contentInsets = NSEdgeInsets(top: 4, left: 0, bottom: 8, right: 0)
-        for view in [heading, count, new, search, filter, scroll, empty, separator, hint, settings] as [NSView] { view.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(view) }
+        for view in [heading, settings, new, search, filter, scroll, empty] as [NSView] { view.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(view) }
         NSLayoutConstraint.activate([
             heading.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18), heading.topAnchor.constraint(equalTo: root.topAnchor, constant: 38),
-            count.leadingAnchor.constraint(equalTo: heading.leadingAnchor), count.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 1),
-            new.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16), new.centerYAnchor.constraint(equalTo: heading.bottomAnchor, constant: -2),
-            search.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16), search.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16), search.topAnchor.constraint(equalTo: count.bottomAnchor, constant: 14),
+            new.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16), new.centerYAnchor.constraint(equalTo: heading.centerYAnchor),
+            settings.trailingAnchor.constraint(equalTo: new.leadingAnchor, constant: -6), settings.centerYAnchor.constraint(equalTo: heading.centerYAnchor), settings.widthAnchor.constraint(equalToConstant: 28), settings.heightAnchor.constraint(equalToConstant: 26),
+            search.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16), search.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16), search.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 14),
             filter.leadingAnchor.constraint(equalTo: search.leadingAnchor), filter.trailingAnchor.constraint(equalTo: search.trailingAnchor), filter.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 10),
-            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor), scroll.topAnchor.constraint(equalTo: filter.bottomAnchor, constant: 8), scroll.bottomAnchor.constraint(equalTo: separator.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor), scroll.topAnchor.constraint(equalTo: filter.bottomAnchor, constant: 8), scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             empty.centerXAnchor.constraint(equalTo: scroll.centerXAnchor), empty.centerYAnchor.constraint(equalTo: scroll.centerYAnchor, constant: -10),
-            empty.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 30),
-            separator.leadingAnchor.constraint(equalTo: root.leadingAnchor), separator.trailingAnchor.constraint(equalTo: root.trailingAnchor), separator.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -40),
-            hint.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18), hint.centerYAnchor.constraint(equalTo: root.bottomAnchor, constant: -20),
-            hint.trailingAnchor.constraint(lessThanOrEqualTo: settings.leadingAnchor, constant: -8),
-            settings.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12), settings.centerYAnchor.constraint(equalTo: hint.centerYAnchor), settings.widthAnchor.constraint(equalToConstant: 28), settings.heightAnchor.constraint(equalToConstant: 26)
+            empty.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 30)
         ])
         root.layoutSubtreeIfNeeded(); refresh()
         NotificationCenter.default.addObserver(self, selector: #selector(layoutRows), name: NSWindow.didResizeNotification, object: window)
@@ -74,8 +68,7 @@ final class LibraryController: NSWindowController, NSSearchFieldDelegate, NSWind
         }.sorted { $0.modified > $1.modified }
         let visible = store.notes.filter { !$0.hidden }.count, hidden = store.notes.count - visible
         filter.setLabel("On Desktop  \(visible)", forSegment: 0); filter.setLabel("Hidden  \(hidden)", forSegment: 1); filter.setLabel("All  \(store.notes.count)", forSegment: 2)
-        count.stringValue = store.notes.isEmpty ? "No notes yet" : "\(visible) on desktop · \(hidden) hidden"
-        hint.stringValue = "\(HotKeyManager.display(store.preferences)) creates a note from anywhere"
+        newButton?.toolTip = "New note (\(HotKeyManager.display(store.preferences)) in any app)"
         if !query.isEmpty { empty.configure(symbol: "magnifyingglass", title: "No matches", detail: "Nothing matches “\(query)”.") }
         else if filter.selectedSegment == 1 { empty.configure(symbol: "eye.slash", title: "No hidden notes", detail: "Notes you hide are kept here. Empty notes are deleted when hidden.") }
         else { empty.configure(symbol: "note.text", title: "Your desktop is clear", detail: "Click New Note or press \(HotKeyManager.display(store.preferences)).") }
@@ -309,17 +302,19 @@ final class NoteCard: NSView {
         let available = bounds.width - textX - (shown > 0 ? CGFloat(shown) * 30 + 14 : 12)
         let style = NSMutableParagraphStyle(); style.lineBreakMode = .byTruncatingTail
         let title = note.text.allSatisfy(\.isWhitespace) ? "Empty note" : note.title
-        (title as NSString).draw(in: NSRect(x: textX, y: bounds.height - 29, width: available, height: 18), withAttributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: note.text.isEmpty ? secondaryInk : primaryInk, .paragraphStyle: style])
         let body = note.subtitle
-        let preview = body.isEmpty ? (note.attachments.isEmpty ? "No additional text" : note.attachments.map(\.name).joined(separator: ", ")) : body
-        (preview as NSString).draw(in: NSRect(x: textX, y: bounds.height - 47, width: available, height: 16), withAttributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: secondaryInk, .paragraphStyle: style])
+        let preview = body.isEmpty ? note.attachments.map(\.name).joined(separator: ", ") : body
+        // With nothing between them, the title and date move together to the middle.
+        let gap: CGFloat = preview.isEmpty ? 9 : 0
+        (title as NSString).draw(in: NSRect(x: textX, y: bounds.height - 29 - gap, width: available, height: 18), withAttributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: note.text.isEmpty ? secondaryInk : primaryInk, .paragraphStyle: style])
+        if !preview.isEmpty { (preview as NSString).draw(in: NSRect(x: textX, y: bounds.height - 47, width: available, height: 16), withAttributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: secondaryInk, .paragraphStyle: style]) }
         var meta = [Date().timeIntervalSince(note.modified) < 60 ? "Edited just now" : "Edited " + Self.relative.localizedString(for: note.modified, relativeTo: Date())]
         if !note.attachments.isEmpty { meta.append("\(note.attachments.count) \(note.attachments.count == 1 ? "file" : "files")") }
         if note.stackID != nil { meta.append("Stacked") }
         if note.pinned { meta.append("Above apps") }
         if note.dockEdge != nil { meta.append("Side note") }
         if note.hidden, let wake = note.snoozedUntil { meta.insert("Snoozed until " + Self.snoozeFormatter.string(from: wake), at: 0) }
-        (meta.joined(separator: " · ") as NSString).draw(in: NSRect(x: textX, y: 10, width: available, height: 15), withAttributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: tertiaryInk, .paragraphStyle: style])
+        (meta.joined(separator: " · ") as NSString).draw(in: NSRect(x: textX, y: 10 + gap, width: available, height: 15), withAttributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: tertiaryInk, .paragraphStyle: style])
     }
 }
 

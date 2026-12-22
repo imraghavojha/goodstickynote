@@ -212,12 +212,12 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
         controls.isHidden = true
         self.controls = controls
         surface.addSubview(controls)
+        controls.tint = surface.theme.ink
         styleControls(); layoutNote()
         return controls
     }
     func styleControls() {
         guard let controls, let note else { return }
-        controls.tint = note.theme.ink
         if importsInProgress == 0 {
             controls.rename(Self.attachIndex, note.attachments.isEmpty ? "Attach files" : "\(note.attachments.count) \(note.attachments.count == 1 ? "attachment" : "attachments")")
         }
@@ -283,8 +283,8 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
         dragMoved = true
         let target = stackCandidate(for: frame)
         if target !== stackTarget {
-            stackTarget?.surface.stackTarget = false
-            target?.surface.stackTarget = true
+            stackTarget?.surface.stackTarget = false; stackTarget?.lean(false)
+            target?.surface.stackTarget = true; target?.lean(true)
             stackTarget = target
             setStackArmed(target != nil)
         }
@@ -326,6 +326,17 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
         transform = CATransform3DScale(transform, scale, scale, 1)
         return CATransform3DTranslate(transform, -cx, -cy, 0)
     }
+    /// The note underneath tilts a little, so the two look like sheets about to be put together.
+    private func lean(_ leaning: Bool) {
+        guard let layer = surface.layer else { return }
+        let rest = NSValue(caTransform3D: CATransform3DIdentity), tilted = NSValue(caTransform3D: centered(angle: 0.045, scale: 0.95))
+        let animation = CASpringAnimation(keyPath: "transform")
+        animation.fromValue = layer.presentation().map { NSValue(caTransform3D: $0.transform) } ?? rest
+        animation.toValue = leaning ? tilted : rest
+        animation.stiffness = 420; animation.damping = 26; animation.duration = animation.settlingDuration
+        animation.fillMode = .forwards; animation.isRemovedOnCompletion = !leaning
+        layer.add(animation, forKey: "lean")
+    }
     /// Render-server animations only: no per-frame work in the app.
     private func setStackArmed(_ armed: Bool) {
         guard armed != stackArmed, let layer = surface.layer else { return }
@@ -357,7 +368,7 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
     }
     func finishMove(at point: NSPoint) {
         let target = stackTarget, edge = dockArmed, moved = dragMoved
-        stackTarget?.surface.stackTarget = false; stackTarget = nil
+        stackTarget?.surface.stackTarget = false; stackTarget?.lean(false); stackTarget = nil
         dockArmed = nil; dragMoved = false; window?.alphaValue = 1
         if let level = levelBeforeDrag { levelBeforeDrag = nil; window?.level = level }
         if let target {
@@ -499,13 +510,10 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
         guard let note = supplied ?? self.note, note != lastRenderedNote else { return }
         lastRenderedNote = note; configuring = true
         window?.title = note.title
-        surface.theme = note.theme; surface.paperOpacity = note.opacity
+        surface.paperOpacity = note.opacity
         if display.text != note.text { display.text = note.text; display.offset = 0 }
-        display.color = note.theme.ink
         loadEditor()
-        handle.tint = note.theme.ink
-        grip.tint = note.theme.ink
-        if dots.tint != note.theme.ink { dots.tint = note.theme.ink }
+        wear(note.theme)
         styleControls()
         refreshDots()
         if note.dockEdge == nil, collapsed || tab != nil { leaveDock() }
@@ -514,6 +522,21 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
         else if !transientFront && !groupRaised && window?.isKeyWindow != true && appearancePopover?.isShown != true && window?.attachedSheet == nil { setLevel() }
         failedPreviewIDs.formIntersection(Set(note.attachments.map(\.id)))
         configuring = false; layoutNote()
+    }
+    /// Colors everything on the note. Also used to try a color on before choosing it.
+    private func wear(_ theme: NoteTheme) {
+        surface.theme = theme
+        display.color = theme.ink; handle.tint = theme.ink; grip.tint = theme.ink; controls?.tint = theme.ink
+        if dots.tint != theme.ink { dots.tint = theme.ink }
+        guard let textView, textView.textColor != theme.ink else { return }
+        textView.textColor = theme.ink; textView.insertionPointColor = theme.ink
+    }
+    /// Shows the note in another color while the pointer rests on it. Nil goes back to its own.
+    func tryOn(_ theme: NoteTheme?) {
+        guard let theme = theme ?? note?.theme, surface.theme.id != theme.id else { return }
+        let fade = CATransition(); fade.type = .fade; fade.duration = 0.14
+        surface.layer?.add(fade, forKey: "color")
+        wear(theme)
     }
     func layoutNote() {
         guard !layingOut, let note else { return }
@@ -697,11 +720,12 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
     }
     func showAppearance() {
         let controller = NoteAppearanceController(noteID: activeID)
+        controller.onTry = { [weak self] in self?.tryOn($0) }
         let popover = NSPopover(); popover.delegate = self; popover.behavior = .transient; popover.contentViewController = controller
         appearancePopover = popover
         popover.show(relativeTo: NSRect(x: buttonX(4), y: surface.bounds.height - 26, width: NoteControls.itemWidth, height: 20), of: surface, preferredEdge: .maxY)
     }
-    func popoverDidClose(_ notification: Notification) { if window?.isKeyWindow != true && !groupRaised { setLevel() }; appearancePopover = nil; checkHover() }
+    func popoverDidClose(_ notification: Notification) { tryOn(nil); if window?.isKeyWindow != true && !groupRaised { setLevel() }; appearancePopover = nil; checkHover() }
     /// Menus run their own tracking loop; a side note stays open until one closes.
     private func popUp(_ menu: NSMenu, at x: CGFloat) {
         menuOpen = true

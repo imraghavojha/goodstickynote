@@ -117,6 +117,8 @@ final class SwatchButton: NSButton {
     let theme: NoteTheme
     var selected: Bool = false { didSet { state = selected ? .on : .off; setAccessibilityValue(selected ? 1 : 0); needsDisplay = true } }
     var handler: (() -> Void)?
+    var onHover: ((Bool) -> Void)? { didSet { pointer = onHover.map { PointerTracker(self, onChange: $0) } } }
+    private var pointer: PointerTracker?
     init(theme: NoteTheme, size: CGFloat = 26) {
         self.theme = theme
         super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
