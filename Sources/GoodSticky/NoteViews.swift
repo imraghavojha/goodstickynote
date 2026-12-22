@@ -96,39 +96,45 @@ final class DockTabView: NSView {
     override func accessibilityPerformPress() -> Bool { onOpen?(true); return true }
 }
 
-/// Small vector marks rendered by the window server instead of per-view bitmaps.
-class ShapeMarkView: NSView {
-    let shape = CAShapeLayer()
-    var tint = NSColor.gray { didSet { applyTint() } }
-    var tintAlpha: CGFloat = 0.35 { didSet { applyTint() } }
+/// The small marks on a note, drawn once per color and shared by every note. A shape layer would
+/// be cheaper for the app, but the window server redraws it each time the note moves.
+class MarkView: NSView {
+    private let mark = CALayer()
+    var tint = NSColor.gray { didSet { if oldValue != tint { showMark() } } }
+    var tintAlpha: CGFloat { 0.35 }
+    private static var images: [String: CGImage] = [:]
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.addSublayer(shape)
-        shape.lineCap = .round
-        applyTint()
+        mark.actions = ["contents": NSNull(), "position": NSNull(), "bounds": NSNull()]
+        layer?.addSublayer(mark)
+        showMark()
     }
     required init?(coder: NSCoder) { fatalError() }
-    func applyTint() {
-        shape.fillColor = filled ? tint.withAlphaComponent(tintAlpha).cgColor : nil
-        shape.strokeColor = filled ? nil : tint.withAlphaComponent(tintAlpha).cgColor
+    /// Where the mark sits, and its lines or dots relative to that place.
+    func markFrame(in bounds: CGRect) -> CGRect { .zero }
+    func drawMark(_ context: CGContext) {}
+    private func showMark() {
+        let size = markFrame(in: bounds).size, scale = window?.backingScaleFactor ?? 2
+        let color = tint.withAlphaComponent(tintAlpha).cgColor
+        let key = "\(type(of: self)) \(scale) \(color.components ?? [])"
+        if Self.images[key] == nil, size.width > 0, let context = CGContext(data: nil, width: Int(ceil(size.width * scale)), height: Int(ceil(size.height * scale)), bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+            context.scaleBy(x: scale, y: scale)
+            context.setFillColor(color); context.setStrokeColor(color); context.setLineCap(.round); context.setLineWidth(1)
+            drawMark(context)
+            Self.images[key] = context.makeImage()
+        }
+        mark.contents = Self.images[key]; mark.contentsScale = scale
     }
-    var filled: Bool { true }
-    func path(in bounds: CGRect) -> CGPath { CGMutablePath() }
-    override func layout() {
-        super.layout()
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        shape.frame = bounds; shape.path = path(in: bounds)
-        CATransaction.commit()
-    }
+    override func layout() { super.layout(); mark.frame = markFrame(in: bounds) }
+    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); showMark() }
     override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize); needsLayout = true }
 }
 
-final class DragHandle: ShapeMarkView {
-    override func path(in bounds: CGRect) -> CGPath {
-        let path = CGMutablePath()
-        for index in 0..<3 { path.addEllipse(in: CGRect(x: 10 + CGFloat(index) * 3.5, y: 12, width: 2, height: 2)) }
-        return path
+final class DragHandle: MarkView {
+    override func markFrame(in bounds: CGRect) -> CGRect { CGRect(x: 10, y: 12, width: 9, height: 2) }
+    override func drawMark(_ context: CGContext) {
+        for index in 0..<3 { context.fillEllipse(in: CGRect(x: CGFloat(index) * 3.5, y: 0, width: 2, height: 2)) }
     }
     /// Screen-space cursor location while moving, and when released.
     var onBegin: (() -> Void)?
@@ -265,15 +271,14 @@ final class NoteScrollView: NSScrollView {
     }
 }
 
-final class ResizeGrip: ShapeMarkView {
-    override var filled: Bool { false }
-    override func path(in bounds: CGRect) -> CGPath {
-        let path = CGMutablePath()
+final class ResizeGrip: MarkView {
+    override var tintAlpha: CGFloat { 0.55 }
+    override func markFrame(in bounds: CGRect) -> CGRect { CGRect(x: bounds.width - 11, y: 2, width: 9, height: 9) }
+    override func drawMark(_ context: CGContext) {
         for offset in [4.0, 8.0] {
-            path.move(to: CGPoint(x: bounds.width - offset - 2, y: 3))
-            path.addLine(to: CGPoint(x: bounds.width - 3, y: offset + 2))
+            context.move(to: CGPoint(x: 9 - offset, y: 1)); context.addLine(to: CGPoint(x: 8, y: offset))
         }
-        return path
+        context.strokePath()
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func accessibilityValue() -> Any? { guard let frame = window?.frame else { return nil }; return "\(Int(frame.width)) × \(Int(frame.height))" }
@@ -281,7 +286,7 @@ final class ResizeGrip: ShapeMarkView {
     private var dragFrame: NSRect?
     private var dragStart = NSPoint.zero
     override init(frame: NSRect) {
-        super.init(frame: frame); toolTip = "Resize note"; tintAlpha = 0.55; shape.lineWidth = 1
+        super.init(frame: frame); toolTip = "Resize note"
         setAccessibilityElement(true); setAccessibilityRole(.button); setAccessibilityLabel("Resize note")
         setAccessibilityHelp("Drag the corner, or use arrow keys when focused.")
         setAccessibilityCustomActions([

@@ -58,8 +58,9 @@ enum Glyph {
     }
 }
 
-/// A row of icon buttons: one view and three layers for all of them, where stock buttons would
-/// each bring their own. Every icon is still a separate button to VoiceOver and to the keyboard.
+/// A row of icon buttons in one view, where stock buttons would each bring their own. The icons are
+/// drawn once into its bitmap; the window server would redraw shape layers each time a note moves.
+/// Every icon is still a separate button to VoiceOver and to the keyboard.
 final class IconStrip: NSView, NSViewToolTipOwner {
     struct Item { var glyph: Glyph; var title: String; let action: () -> Void }
     let itemWidth: CGFloat
@@ -69,7 +70,7 @@ final class IconStrip: NSView, NSViewToolTipOwner {
     var isDecoration = false
     /// A button that is busy: its icon makes room for a spinner and it ignores clicks.
     private(set) var busy: Int?
-    private let highlight = CALayer(), lines = CAShapeLayer(), areas = CAShapeLayer()
+    private let highlight = CALayer()
     private var hovered: Int? { didSet { if oldValue != hovered { updateHighlight() } } }
     private var pressed: Int? { didSet { if oldValue != pressed { updateHighlight() } } }
     private var spinner: NSProgressIndicator?
@@ -79,9 +80,9 @@ final class IconStrip: NSView, NSViewToolTipOwner {
         self.items = items; self.itemWidth = itemWidth
         super.init(frame: .zero)
         wantsLayer = true
-        for part in [highlight, lines, areas] { part.actions = ["position": NSNull(), "bounds": NSNull(), "path": NSNull()]; layer?.addSublayer(part) }
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        highlight.actions = ["position": NSNull(), "bounds": NSNull()]; layer?.addSublayer(highlight)
         highlight.cornerRadius = 5; highlight.cornerCurve = .continuous; highlight.opacity = 0
-        lines.fillColor = nil; lines.lineWidth = 1.25; lines.lineCap = .round; lines.lineJoin = .round
         setAccessibilityElement(false)
         recolor()
     }
@@ -95,27 +96,29 @@ final class IconStrip: NSView, NSViewToolTipOwner {
     }
     override func layout() {
         super.layout()
-        redraw()
+        needsDisplay = true
         removeAllToolTips()
         for index in items.indices where !isDecoration { addToolTip(cell(index), owner: self, userData: nil) }
     }
     override func setFrameSize(_ size: NSSize) { let changed = size != frame.size; super.setFrameSize(size); if changed { needsLayout = true } }
-    override func viewDidChangeBackingProperties() {
-        super.viewDidChangeBackingProperties()
-        for part in [lines, areas] { part.contentsScale = window?.backingScaleFactor ?? 2 }
-    }
-    private func redraw() {
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
         let stroke = CGMutablePath(), fill = CGMutablePath()
         for (index, item) in items.enumerated() where index != busy {
             item.glyph.draw(at: CGPoint(x: cell(index).midX - 8, y: bounds.midY - 8), stroke: stroke, fill: fill)
         }
-        lines.frame = bounds; areas.frame = bounds
-        lines.path = stroke; areas.path = fill
+        // One see-through layer, so that lines which cross do not darken.
+        context.setAlpha(0.85); context.beginTransparencyLayer(auxiliaryInfo: nil)
+        tint.setStroke(); tint.setFill()
+        context.setLineWidth(1.25); context.setLineCap(.round); context.setLineJoin(.round)
+        context.addPath(stroke); context.strokePath()
+        context.addPath(fill); context.fillPath()
+        context.endTransparencyLayer()
     }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); recolor() }
     private func recolor() { effectiveAppearance.performAsCurrentDrawingAppearance(applyTint) }
     private func applyTint() {
-        lines.strokeColor = tint.withAlphaComponent(0.85).cgColor; areas.fillColor = lines.strokeColor
+        needsDisplay = true
         highlight.backgroundColor = tint.withAlphaComponent(0.12).cgColor
     }
     private func updateHighlight() {
@@ -128,11 +131,11 @@ final class IconStrip: NSView, NSViewToolTipOwner {
         highlight.opacity = 1
     }
 
-    func show(_ glyph: Glyph, at index: Int) { items[index].glyph = glyph; redraw() }
+    func show(_ glyph: Glyph, at index: Int) { items[index].glyph = glyph; needsDisplay = true }
     func rename(_ index: Int, _ title: String) { items[index].title = title }
     func setBusy(_ index: Int?) {
         guard busy != index else { return }
-        busy = index; redraw()
+        busy = index; needsDisplay = true
         guard let index else { spinner?.stopAnimation(nil); spinner?.removeFromSuperview(); spinner = nil; return }
         let spinner = NSProgressIndicator(frame: NSRect(x: cell(index).midX - 7, y: bounds.midY - 7, width: 14, height: 14))
         spinner.style = .spinning; spinner.controlSize = .small; spinner.setAccessibilityLabel(items[index].title)

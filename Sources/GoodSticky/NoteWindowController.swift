@@ -285,8 +285,10 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
         let target = stackCandidate(for: frame)
         if target !== stackTarget {
             stackTarget?.surface.stackTarget = false; stackTarget?.lean(false)
-            target?.surface.stackTarget = true; target?.lean(true)
+            target?.surface.stackTarget = true
             stackTarget = target
+            // Only once the note rests there: one that is just passing over should not set others moving.
+            if target != nil { Self.after(0.1) { [weak self, weak target] in if let target, self?.stackTarget === target { target.lean(true) } } }
             setStackArmed(target != nil)
         }
         let edge = target == nil ? dockEdge(at: point, frame: frame) : nil
@@ -329,7 +331,7 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
     }
     /// The note underneath tilts a little, so the two look like sheets about to be put together.
     private func lean(_ leaning: Bool) {
-        guard let layer = surface.layer else { return }
+        guard let layer = surface.layer, leaning != (layer.animation(forKey: "lean")?.isRemovedOnCompletion == false) else { return }
         let rest = NSValue(caTransform3D: CATransform3DIdentity), tilted = NSValue(caTransform3D: centered(angle: 0.045, scale: 0.95))
         let animation = CASpringAnimation(keyPath: "transform")
         animation.fromValue = layer.presentation().map { NSValue(caTransform3D: $0.transform) } ?? rest
