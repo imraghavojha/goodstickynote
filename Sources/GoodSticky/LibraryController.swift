@@ -1,20 +1,21 @@
 import AppKit
 
-final class LibraryWindow: NSWindow {
-    // Esc closes the list (the search field consumes Esc first while it has text).
-    override func cancelOperation(_ sender: Any?) { performClose(sender) }
+/// All notes, in a panel that drops from the menu bar icon. It is plain on purpose: on macOS 27
+/// a title bar and stock controls keep about 10 MB for as long as the app runs, even once closed.
+final class LibraryPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+    override func cancelOperation(_ sender: Any?) { close() }
     override func performKeyEquivalent(with event: NSEvent) -> Bool { super.performKeyEquivalent(with: event) || KeyCommands.perform(event) }
 }
 
-final class LibraryController: NSWindowController, NSSearchFieldDelegate, NSWindowDelegate {
-    let root = NSVisualEffectView()
+final class LibraryController: NSWindowController, NSTextFieldDelegate, NSWindowDelegate {
+    private static let size = NSSize(width: 340, height: 480), corner: CGFloat = 14
     let grid = FlippedView()
     let scroll = NSScrollView()
-    let search = NSSearchField()
-    let heading = label("Notes", size: 20, weight: .bold)
-    let filter = NSSegmentedControl(labels: ["On Desktop", "Hidden", "All"], trackingMode: .selectOne, target: nil, action: nil)
-    let empty = EmptyStateView()
-    private var newButton: NSButton?
+    let search = NSTextField()
+    let filter = PillTabs()
+    let empty = label("", size: 13, color: secondaryInk)
     /// Every note in the current list. Only rows near the visible part have a card.
     private(set) var rows: [StickyNote] = []
     private var realized: [UUID: NoteCard] = [:]
@@ -22,43 +23,65 @@ final class LibraryController: NSWindowController, NSSearchFieldDelegate, NSWind
     private static let cardHeight: CGFloat = 74, cardGap: CGFloat = 6, pitch = cardHeight + cardGap
     /// Rows kept ready above and below the visible part.
     private static let spareRows = 4
+    private var outsideClicks: Any?
 
     init() {
-        let window = LibraryWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 520), styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-        super.init(window: window)
-        window.title = "Notes"; window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
-        window.isMovableByWindowBackground = true
-        window.isReleasedWhenClosed = false; window.minSize = NSSize(width: 330, height: 320); window.delegate = self
-        root.material = .sidebar; root.blendingMode = .behindWindow; root.state = .followsWindowActiveState
-        window.contentView = root; window.center()
-        search.placeholderString = "Search notes and attachments"; search.delegate = self; search.sendsSearchStringImmediately = true
-        search.controlSize = .large
-        filter.selectedSegment = 0; filter.target = self; filter.action = #selector(filterChanged); filter.segmentDistribution = .fillEqually
-        let new = NSButton(title: "New Note", image: symbol("square.and.pencil", size: 12, weight: .semibold) ?? NSImage(), target: self, action: #selector(newNote))
-        new.imagePosition = .imageLeading; new.bezelStyle = .rounded; new.controlSize = .regular; new.keyEquivalent = "n"; new.keyEquivalentModifierMask = .command
-        newButton = new
-        let settings = IconButton("Preferences", symbol: "gearshape", size: 13) { AppDelegate.shared.showPreferences() }
+        let panel = LibraryPanel(contentRect: NSRect(origin: .zero, size: Self.size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        super.init(window: panel)
+        panel.title = "Notes"; panel.delegate = self
+        panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
+        panel.level = .popUpMenu; panel.hidesOnDeactivate = false; panel.isReleasedWhenClosed = false; panel.animationBehavior = .none
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        let backdrop = NSVisualEffectView(frame: NSRect(origin: .zero, size: Self.size))
+        backdrop.material = .popover; backdrop.blendingMode = .behindWindow; backdrop.state = .active
+        backdrop.maskImage = Self.mask
+        panel.contentView = backdrop
+        // A calm base under the text: the blur alone lets a colorful wallpaper wash out small print.
+        backdrop.addSubview(SurfaceView(fill: NSColor.windowBackgroundColor.withAlphaComponent(0.62), radius: Self.corner, frame: backdrop.bounds))
+        let content = FlippedView(frame: backdrop.bounds); backdrop.addSubview(content)
+
+        let width = Self.size.width
+        let box = SurfaceView(fill: NSColor.labelColor.withAlphaComponent(0.07), radius: 8)
+        box.frame = NSRect(x: 12, y: 12, width: width - 24 - 62, height: 30)
+        let glass = IconStrip([.init(glyph: .search, title: "") {}]); glass.tint = .secondaryLabelColor; glass.isDecoration = true
+        glass.frame = NSRect(x: 5, y: 4, width: 20, height: 22); box.addSubview(glass)
+        search.frame = NSRect(x: 28, y: 7, width: box.frame.width - 36, height: 17)
+        search.isBordered = false; search.drawsBackground = false; search.focusRingType = .none
+        search.font = .systemFont(ofSize: 13); search.placeholderString = "Search"; search.usesSingleLineMode = true
+        search.cell?.isScrollable = true; search.delegate = self; search.setAccessibilityLabel("Search notes and attachments")
+        box.addSubview(search); content.addSubview(box)
+
+        let actions = IconStrip([
+            .init(glyph: .settings, title: "Settings (⌘,)") { AppDelegate.shared.showPreferences() },
+            .init(glyph: .add, title: "New note (\(HotKeyManager.display(NoteStore.shared.preferences)))") { AppDelegate.shared.createNote() }
+        ], itemWidth: 28)
+        actions.tint = .labelColor
+        actions.frame = NSRect(x: width - 12 - 56, y: 13, width: 56, height: 28); content.addSubview(actions)
+
+        filter.frame = NSRect(x: 12, y: 52, width: width - 24, height: 26)
+        filter.onSelect = { [weak self] _ in self?.scroll.contentView.scroll(to: .zero); self?.refresh() }
+        content.addSubview(filter)
+
+        scroll.frame = NSRect(x: 0, y: 88, width: width, height: Self.size.height - 88)
         scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.documentView = grid
-        scroll.automaticallyAdjustsContentInsets = false; scroll.contentInsets = NSEdgeInsets(top: 4, left: 0, bottom: 8, right: 0)
-        for view in [heading, settings, new, search, filter, scroll, empty] as [NSView] { view.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(view) }
-        NSLayoutConstraint.activate([
-            heading.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18), heading.topAnchor.constraint(equalTo: root.topAnchor, constant: 38),
-            new.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16), new.centerYAnchor.constraint(equalTo: heading.centerYAnchor),
-            settings.trailingAnchor.constraint(equalTo: new.leadingAnchor, constant: -6), settings.centerYAnchor.constraint(equalTo: heading.centerYAnchor), settings.widthAnchor.constraint(equalToConstant: 28), settings.heightAnchor.constraint(equalToConstant: 26),
-            search.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16), search.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16), search.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 14),
-            filter.leadingAnchor.constraint(equalTo: search.leadingAnchor), filter.trailingAnchor.constraint(equalTo: search.trailingAnchor), filter.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 10),
-            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor), scroll.topAnchor.constraint(equalTo: filter.bottomAnchor, constant: 8), scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            empty.centerXAnchor.constraint(equalTo: scroll.centerXAnchor), empty.centerYAnchor.constraint(equalTo: scroll.centerYAnchor, constant: -10),
-            empty.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 30)
-        ])
-        root.layoutSubtreeIfNeeded(); refresh()
-        NotificationCenter.default.addObserver(self, selector: #selector(layoutRows), name: NSWindow.didResizeNotification, object: window)
+        scroll.scrollerStyle = .overlay; scroll.automaticallyAdjustsContentInsets = false; scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 6, right: 0)
+        content.addSubview(scroll)
+        empty.alignment = .center; empty.frame = NSRect(x: 20, y: 88 + (Self.size.height - 88) / 2 - 24, width: width - 40, height: 18); content.addSubview(empty)
+
         scroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(layoutCards), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        refresh()
     }
     required init?(coder: NSCoder) { fatalError() }
-    @objc func newNote() { AppDelegate.shared.createNote() }
-    @objc func filterChanged() { refresh() }
+    /// Rounds the blur itself, which a corner radius on the layer would not.
+    private static let mask: NSImage = {
+        let side = corner * 2 + 1
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            NSBezierPath(roundedRect: rect, xRadius: corner, yRadius: corner).fill(); return true
+        }
+        image.capInsets = NSEdgeInsets(top: corner, left: corner, bottom: corner, right: corner); image.resizingMode = .stretch
+        return image
+    }()
     func refresh() {
         let store = NoteStore.shared
         let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -67,16 +90,13 @@ final class LibraryController: NSWindowController, NSSearchFieldDelegate, NSWind
             (query.isEmpty || $0.text.localizedCaseInsensitiveContains(query) || $0.title.localizedCaseInsensitiveContains(query) || $0.attachments.contains { $0.name.localizedCaseInsensitiveContains(query) })
         }.sorted { $0.modified > $1.modified }
         let visible = store.notes.filter { !$0.hidden }.count, hidden = store.notes.count - visible
-        filter.setLabel("On Desktop  \(visible)", forSegment: 0); filter.setLabel("Hidden  \(hidden)", forSegment: 1); filter.setLabel("All  \(store.notes.count)", forSegment: 2)
-        newButton?.toolTip = "New note (\(HotKeyManager.display(store.preferences)) in any app)"
-        if !query.isEmpty { empty.configure(symbol: "magnifyingglass", title: "No matches", detail: "Nothing matches “\(query)”.") }
-        else if filter.selectedSegment == 1 { empty.configure(symbol: "eye.slash", title: "No hidden notes", detail: "Notes you hide are kept here. Empty notes are deleted when hidden.") }
-        else { empty.configure(symbol: "note.text", title: "Your desktop is clear", detail: "Click New Note or press \(HotKeyManager.display(store.preferences)).") }
+        filter.titles = ["Desktop  \(visible)", "Hidden  \(hidden)", "All  \(store.notes.count)"]
+        empty.stringValue = !query.isEmpty ? "No matches" : filter.selectedSegment == 1 ? "No hidden notes" : "No notes"
         empty.isHidden = !rows.isEmpty
         layoutRows()
     }
     @objc func layoutRows() {
-        grid.frame = NSRect(x: 0, y: 0, width: max(280, scroll.contentSize.width), height: max(scroll.contentSize.height - 12, CGFloat(rows.count) * Self.pitch))
+        grid.frame = NSRect(x: 0, y: 0, width: max(280, scroll.contentSize.width), height: max(scroll.contentSize.height - 6, CGFloat(rows.count) * Self.pitch))
         layoutCards()
     }
     /// Builds the cards that have come into view and drops the ones that have left it.
@@ -117,35 +137,113 @@ final class LibraryController: NSWindowController, NSSearchFieldDelegate, NSWind
     }
     func controlTextDidChange(_ obj: Notification) { refresh() }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        // ↓ from the search field moves into the list; Return opens the first result.
-        if selector == #selector(NSResponder.moveDown(_:)), !rows.isEmpty { focusRow(0); return true }
-        if selector == #selector(NSResponder.insertNewline(_:)), let first = cards.first, !search.stringValue.isEmpty { _ = first.accessibilityPerformPress(); return true }
-        return false
+        switch selector {
+        // ↓ moves into the list, Return opens the first result, Tab goes to the next tab.
+        case #selector(NSResponder.moveDown(_:)): focusRow(0); return !rows.isEmpty
+        case #selector(NSResponder.insertNewline(_:)):
+            if let first = rows.first, !search.stringValue.isEmpty { open(first.id) }
+            return true
+        case #selector(NSResponder.insertTab(_:)): filter.step(1); return true
+        case #selector(NSResponder.insertBacktab(_:)): filter.step(-1); return true
+        case #selector(NSResponder.cancelOperation(_:)):
+            if search.stringValue.isEmpty { close() } else { search.stringValue = ""; refresh() }
+            return true
+        default: return false
+        }
     }
-    func present() {
-        refresh(); window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
-        window?.makeFirstResponder(search)
+    func open(_ id: UUID) { close(); AppDelegate.shared.reveal(id) }
+    /// Hangs the panel under `icon` (in screen coordinates), kept inside that screen.
+    func present(under icon: NSRect?) {
+        guard let window else { return }
+        refresh()
+        let screen = icon.flatMap { icon in NSScreen.screens.first { $0.frame.intersects(icon) } } ?? NSScreen.main
+        if let visible = screen?.visibleFrame {
+            let middle = icon?.midX ?? visible.maxX
+            let x = min(max(middle - Self.size.width / 2, visible.minX + 8), visible.maxX - Self.size.width - 8)
+            window.setFrame(NSRect(x: x, y: visible.maxY - 6 - Self.size.height, width: Self.size.width, height: Self.size.height), display: false)
+        }
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(search)
+        if outsideClicks == nil {
+            outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in self?.close() }
+        }
     }
+    /// Another window took over, unless it is this app asking a question about a note in the list.
+    func windowDidResignKey(_ notification: Notification) { if NSApp.modalWindow == nil { close() } }
     func windowWillClose(_ notification: Notification) {
-        if AppDelegate.shared.library === self { AppDelegate.shared.library = nil }
+        if let outsideClicks { NSEvent.removeMonitor(outsideClicks) }
+        outsideClicks = nil
+        if AppDelegate.shared.library === self { AppDelegate.shared.library = nil; AppDelegate.shared.libraryClosed = Date() }
     }
     deinit { NotificationCenter.default.removeObserver(self) }
 }
 
-final class EmptyStateView: NSStackView {
-    private let icon = NSImageView()
-    private let title = label("", size: 14, weight: .semibold, color: secondaryInk)
-    private let detail = label("", size: 12, color: tertiaryInk)
-    init() {
-        super.init(frame: .zero)
-        orientation = .vertical; alignment = .centerX; spacing = 6
-        icon.contentTintColor = tertiaryInk
-        detail.alignment = .center; detail.lineBreakMode = .byWordWrapping; detail.maximumNumberOfLines = 2
-        addArrangedSubview(icon); setCustomSpacing(10, after: icon); addArrangedSubview(title); addArrangedSubview(detail)
+/// Tabs with a pill that slides to the chosen one. The render server moves it.
+final class PillTabs: NSView {
+    var titles: [String] = [] { didSet { if oldValue != titles { restyle() } } }
+    var selectedSegment = 0 { didSet { if oldValue != selectedSegment { restyle(sliding: true) } } }
+    var onSelect: ((Int) -> Void)?
+    private let pill = CALayer()
+    private var texts: [CATextLayer] = []
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true; layer?.cornerRadius = 8; layer?.cornerCurve = .continuous
+        pill.cornerRadius = 6; pill.cornerCurve = .continuous; layer?.addSublayer(pill)
+        setAccessibilityElement(true); setAccessibilityRole(.radioGroup); setAccessibilityLabel("Show")
     }
     required init?(coder: NSCoder) { fatalError() }
-    func configure(symbol name: String, title: String, detail: String) {
-        icon.image = symbol(name, size: 28, weight: .light); self.title.stringValue = title; self.detail.stringValue = detail
+    private func cell(_ index: Int) -> NSRect {
+        let width = bounds.width / CGFloat(max(1, titles.count))
+        return NSRect(x: CGFloat(index) * width, y: 0, width: width, height: bounds.height)
+    }
+    private func restyle(sliding: Bool = false) {
+        while texts.count < titles.count {
+            let text = CATextLayer(); text.alignmentMode = .center; text.truncationMode = .end
+            text.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "foregroundColor": NSNull()]
+            layer?.addSublayer(text); texts.append(text)
+        }
+        CATransaction.begin(); defer { CATransaction.commit() }
+        CATransaction.setDisableActions(!sliding)
+        CATransaction.setAnimationDuration(0.18); CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
+            pill.backgroundColor = NSColor.labelColor.withAlphaComponent(0.13).cgColor
+            pill.frame = cell(selectedSegment).insetBy(dx: 2, dy: 2)
+            for (index, text) in texts.enumerated() where index < titles.count {
+                let chosen = index == selectedSegment
+                text.contentsScale = window?.backingScaleFactor ?? 2
+                text.string = NSAttributedString(string: titles[index], attributes: [.font: NSFont.systemFont(ofSize: 12, weight: chosen ? .semibold : .regular), .foregroundColor: chosen ? NSColor.labelColor : NSColor.secondaryLabelColor])
+                text.frame = cell(index).insetBy(dx: 4, dy: 0).offsetBy(dx: 0, dy: -5.5)
+            }
+        }
+    }
+    override func layout() { super.layout(); restyle() }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); restyle() }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); restyle() }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        choose(max(0, min(titles.count - 1, Int(point.x / max(1, cell(0).width)))))
+    }
+    func step(_ offset: Int) { choose((selectedSegment + offset + titles.count) % max(1, titles.count)) }
+    private func choose(_ index: Int) { guard index != selectedSegment else { return }; selectedSegment = index; onSelect?(index) }
+
+    private final class Tab: NSAccessibilityElement {
+        weak var tabs: PillTabs?
+        var index = 0
+        override func accessibilityPerformPress() -> Bool { tabs?.choose(index); return tabs != nil }
+    }
+    private var elements: [Tab] = []
+    override func accessibilityChildren() -> [Any]? {
+        while elements.count < titles.count {
+            let tab = Tab(); tab.tabs = self; tab.index = elements.count
+            tab.setAccessibilityRole(.radioButton); tab.setAccessibilityParent(self); elements.append(tab)
+        }
+        for (index, tab) in elements.enumerated() {
+            tab.setAccessibilityLabel(titles[index]); tab.setAccessibilityValue(index == selectedSegment ? 1 : 0)
+            tab.setAccessibilityFrameInParentSpace(cell(index))
+        }
+        return elements
     }
 }
 
@@ -153,11 +251,13 @@ final class NoteCard: NSView {
     let note: StickyNote?
     private var pointer: PointerTracker?
     private var hovering = false
-    private var buttons: [IconButton] = []
-    /// Hidden notes keep a one-click delete visible at all times; no confirmation.
-    private(set) var deleteButton: IconButton?
+    /// Built the first time the card is pointed at or focused.
+    private(set) var controls: IconStrip?
+    /// Hidden notes can be deleted in one click, without a question.
+    private(set) var deleteButton: IconStrip?
     private static let snoozeFormatter: DateFormatter = { let f = DateFormatter(); f.setLocalizedDateFormatFromTemplate("EEEjmm"); return f }()
     private static let relative: RelativeDateTimeFormatter = { let f = RelativeDateTimeFormatter(); f.unitsStyle = .short; return f }()
+    private static let buttonWidth: CGFloat = 26
     init(note: StickyNote?) {
         self.note = note; super.init(frame: .zero)
         pointer = PointerTracker(self) { [weak self] in self?.hovering = $0; self?.updateControls() }
@@ -170,60 +270,46 @@ final class NoteCard: NSView {
             NSAccessibilityCustomAction(name: "Delete") { AppDelegate.shared.confirmDelete(note.id); return true }
         ])
         if note.hidden {
-            let trash = IconButton("Delete now", symbol: "trash", size: 13) { NoteStore.shared.delete(note.id) }
-            trash.contentTintColor = .systemRed
-            trash.setAccessibilityHelp("Permanently deletes this hidden note without asking.")
-            deleteButton = trash; install(trash)
+            let trash = IconStrip([.init(glyph: .trash, title: "Delete now") { NoteStore.shared.delete(note.id) }], itemWidth: Self.buttonWidth)
+            trash.tint = .systemRed; addSubview(trash); deleteButton = trash
         }
     }
+    required init?(coder: NSCoder) { fatalError() }
     private func copyText() {
         guard let note else { return }
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(note.text, forType: .string)
-        buttons.first { $0.toolTip == "Copy note" }?.image = symbol("checkmark", size: 13, weight: .semibold)
+        controls?.show(.done, at: 0)
     }
-    private func install(_ button: IconButton) {
-        addSubview(button); buttons.append(button)
-        button.focusChanged = { [weak self] focused in
-            if focused { self?.showControls(true) }
-            else { DispatchQueue.main.async { [weak self] in self?.updateControls() } }
-        }
-        needsLayout = true
+    private func ensureControls() {
+        guard let note, controls == nil else { return }
+        let strip = IconStrip([
+            .init(glyph: .copy, title: "Copy note") { [weak self] in self?.copyText() },
+            .init(glyph: note.hidden ? .show : .hide, title: note.hidden ? "Show note" : "Hide note") { NoteStore.shared.update(note.id) { $0.hidden.toggle() } },
+            .init(glyph: .options, title: "More actions") { [weak self] in self?.showMenu() }
+        ], itemWidth: Self.buttonWidth)
+        strip.tint = .labelColor; addSubview(strip); controls = strip; needsLayout = true
     }
-    /// Hover buttons are built the first time a card is hovered or focused, not for every
-    /// card each time the list opens.
-    private func ensureButtons() {
-        guard let note, buttons.count < (deleteButton == nil ? 3 : 4) else { return }
-        install(IconButton("More actions", symbol: "ellipsis.circle", size: 14) { [weak self] in self?.showMenu() })
-        install(IconButton("Copy note", symbol: "doc.on.doc", size: 13) { [weak self] in self?.copyText() })
-        install(IconButton(note.hidden ? "Show note" : "Hide note", symbol: note.hidden ? "eye" : "eye.slash", size: 13) {
-            NoteStore.shared.update(note.id) { $0.hidden.toggle() }
-        })
-    }
-    required init?(coder: NSCoder) { fatalError() }
+    private var controlsWidth: CGFloat { (controls?.isHidden == false ? 3 : 0) * Self.buttonWidth + (deleteButton == nil ? 0 : Self.buttonWidth) }
     override var acceptsFirstResponder: Bool { true }
     override var focusRingMaskBounds: NSRect { bounds }
     override func drawFocusRingMask() { NSBezierPath(roundedRect: bounds, xRadius: 10, yRadius: 10).fill() }
     override func becomeFirstResponder() -> Bool { showControls(true); return true }
     override func resignFirstResponder() -> Bool { DispatchQueue.main.async { [weak self] in self?.updateControls() }; return true }
     func showControls(_ show: Bool) {
-        if show { ensureButtons() }
-        buttons.forEach { $0.isHidden = !show && $0 !== deleteButton }; needsDisplay = true
+        if show { ensureControls() }
+        controls?.isHidden = !show; needsDisplay = true
     }
-    func updateControls() {
-        let focus = window?.firstResponder as? NSView
-        showControls(hovering || focus === self || focus?.isDescendant(of: self) == true)
-    }
+    func updateControls() { showControls(hovering || window?.firstResponder === self) }
     override func layout() {
         super.layout()
-        for (index, button) in buttons.enumerated() { button.frame = NSRect(x: bounds.width - 36 - CGFloat(index) * 30, y: (bounds.height - 26) / 2, width: 28, height: 26) }
+        let y = (bounds.height - 26) / 2, trash = deleteButton == nil ? 0 : Self.buttonWidth
+        deleteButton?.frame = NSRect(x: bounds.width - 8 - trash, y: y, width: Self.buttonWidth, height: 26)
+        controls?.frame = NSRect(x: bounds.width - 8 - trash - 3 * Self.buttonWidth, y: y, width: 3 * Self.buttonWidth, height: 26)
     }
-    override func accessibilityPerformPress() -> Bool {
-        if let note { AppDelegate.shared.library?.close(); AppDelegate.shared.reveal(note.id) }; return true
-    }
-    override func mouseDown(with event: NSEvent) {
-        window?.makeFirstResponder(self)
-        if event.clickCount >= 1 { _ = accessibilityPerformPress() }
-    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func accessibilityPerformPress() -> Bool { if let note { AppDelegate.shared.library?.open(note.id) }; return true }
+    override func mouseUp(with event: NSEvent) { if bounds.contains(convert(event.locationInWindow, from: nil)) { _ = accessibilityPerformPress() } }
+    override func mouseDown(with event: NSEvent) { window?.makeFirstResponder(self) }
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
         case 36, 49, 76: _ = accessibilityPerformPress()
@@ -237,22 +323,22 @@ final class NoteCard: NSView {
     }
     func showMenu() {
         guard let menu = menu(for: NSApp.currentEvent ?? NSEvent()) else { return }
-        menu.popUp(positioning: nil, at: NSPoint(x: bounds.width - 36, y: bounds.minY + 8), in: self)
+        menu.popUp(positioning: nil, at: NSPoint(x: bounds.width - 40, y: bounds.minY + 14), in: self)
     }
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let note else { return nil }
         let menu = NSMenu()
-        let open = ClosureMenuItem(note.hidden ? "Show on Desktop" : "Open") { AppDelegate.shared.library?.close(); AppDelegate.shared.reveal(note.id) }
-        open.image = symbol(note.hidden ? "eye" : "arrow.up.forward.app", size: 12); menu.addItem(open)
+        let open = ClosureMenuItem(note.hidden ? "Show on Desktop" : "Open") { AppDelegate.shared.library?.open(note.id) }
+        menu.addItem(open)
         let copy = ClosureMenuItem("Copy Text") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(note.text, forType: .string) }
-        copy.image = symbol("doc.on.doc", size: 12); menu.addItem(copy)
+        menu.addItem(copy)
         if !note.hidden {
             let hide = ClosureMenuItem("Hide") { NoteStore.shared.update(note.id) { $0.hidden = true } }
-            hide.image = symbol("eye.slash", size: 12); menu.addItem(hide)
+            menu.addItem(hide)
         }
         menu.addItem(.separator())
         let delete = ClosureMenuItem(note.hidden || note.isBlank ? "Delete" : "Delete…") { AppDelegate.shared.confirmDelete(note.id) }
-        delete.image = symbol("trash", size: 12); menu.addItem(delete)
+        menu.addItem(delete)
         return menu
     }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
@@ -284,12 +370,11 @@ final class NoteCard: NSView {
         note.theme.ink.withAlphaComponent(0.16).setFill(); corner.fill()
         note.theme.ink.withAlphaComponent(0.32).setFill()
         for (index, width) in [16.0, 20, 12].enumerated() { NSBezierPath(roundedRect: NSRect(x: chip.minX + 6, y: chip.maxY - 14 - CGFloat(index) * 6, width: width, height: 2), xRadius: 1, yRadius: 1).fill() }
-        if note.hidden, let slash = symbol(note.snoozedUntil == nil ? "eye.slash.fill" : "moon.zzz.fill", size: 10, weight: .semibold) {
-            let tinted = slash.copy() as! NSImage; tinted.isTemplate = true
-            NSGraphicsContext.saveGraphicsState(); note.theme.ink.withAlphaComponent(0.7).set()
-            let rect = NSRect(x: chip.midX - 6, y: chip.minY + 4, width: 13, height: 10)
-            tinted.draw(in: rect); rect.fill(using: .sourceIn)
-            NSGraphicsContext.restoreGraphicsState()
+        if note.hidden {
+            let line = CGMutablePath(), area = CGMutablePath()
+            (note.snoozedUntil == nil ? Glyph.hide : .snooze).draw(at: CGPoint(x: chip.midX - 8, y: chip.minY + 1), stroke: line, fill: area)
+            NSGraphicsContext.current?.cgContext.setStrokeColor(note.theme.ink.withAlphaComponent(0.7).cgColor)
+            NSGraphicsContext.current?.cgContext.setLineWidth(1.25); NSGraphicsContext.current?.cgContext.addPath(line); NSGraphicsContext.current?.cgContext.strokePath()
         }
 
         let textX: CGFloat = 58
@@ -298,8 +383,7 @@ final class NoteCard: NSView {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let secondaryInk = NSColor(calibratedWhite: dark ? 0.82 : 0.35, alpha: 1)
         let tertiaryInk = NSColor(calibratedWhite: dark ? 0.73 : 0.43, alpha: 1)
-        let shown = buttons.filter { !$0.isHidden }.count
-        let available = bounds.width - textX - (shown > 0 ? CGFloat(shown) * 30 + 14 : 12)
+        let available = bounds.width - textX - (controlsWidth > 0 ? controlsWidth + 14 : 12)
         let style = NSMutableParagraphStyle(); style.lineBreakMode = .byTruncatingTail
         let title = note.text.allSatisfy(\.isWhitespace) ? "Empty note" : note.title
         let body = note.subtitle

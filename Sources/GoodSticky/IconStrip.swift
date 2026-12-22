@@ -3,7 +3,7 @@ import AppKit
 /// Icons drawn as paths on a 16 pt square, all with the same line weight. SF Symbols would
 /// keep their parsed artwork in memory for as long as the app runs.
 enum Glyph {
-    case copy, snooze, hide, attach, appearance, options, done
+    case copy, snooze, hide, show, attach, appearance, options, done, add, settings, search, trash
     /// Lines to stroke and areas to fill, y pointing up.
     func draw(at origin: CGPoint, stroke: CGMutablePath, fill: CGMutablePath) {
         let move = CGAffineTransform(translationX: origin.x, y: origin.y)
@@ -37,17 +37,36 @@ enum Glyph {
         case .options:
             for x in [3.0, 7, 11] { fill.addEllipse(in: CGRect(x: x, y: 7, width: 2, height: 2), transform: move) }
         case .done: line([(3.4, 8.2), (6.6, 5), (12.6, 11.2)])
+        case .add: line([(8, 3.2), (8, 12.8)]); line([(3.2, 8), (12.8, 8)])
+        case .settings:
+            line([(2.6, 10.8), (7.6, 10.8)]); line([(11.6, 10.8), (13.4, 10.8)])
+            line([(2.6, 5.2), (4.4, 5.2)]); line([(8.4, 5.2), (13.4, 5.2)])
+            stroke.addEllipse(in: CGRect(x: 7.7, y: 8.9, width: 3.8, height: 3.8), transform: move)
+            stroke.addEllipse(in: CGRect(x: 4.5, y: 3.3, width: 3.8, height: 3.8), transform: move)
+        case .search:
+            stroke.addEllipse(in: CGRect(x: 2.8, y: 4.8, width: 8, height: 8), transform: move)
+            line([(9.7, 5.9), (13, 2.6)])
+        case .show:
+            stroke.move(to: CGPoint(x: 1.8, y: 8), transform: move)
+            stroke.addCurve(to: CGPoint(x: 14.2, y: 8), control1: CGPoint(x: 4.6, y: 12.9), control2: CGPoint(x: 11.4, y: 12.9), transform: move)
+            stroke.addCurve(to: CGPoint(x: 1.8, y: 8), control1: CGPoint(x: 11.4, y: 3.1), control2: CGPoint(x: 4.6, y: 3.1), transform: move)
+            stroke.addEllipse(in: CGRect(x: 6.1, y: 6.1, width: 3.8, height: 3.8), transform: move)
+        case .trash:
+            line([(3, 11.8), (13, 11.8)]); line([(6.3, 11.8), (6.3, 13.4), (9.7, 13.4), (9.7, 11.8)])
+            line([(4.3, 11.8), (4.9, 2.9), (11.1, 2.9), (11.7, 11.8)])
         }
     }
 }
 
-/// The buttons that appear on a note under the pointer: one view and three layers for all of
-/// them. Each is still a separate button to VoiceOver and to the keyboard.
-final class NoteControls: NSView, NSViewToolTipOwner {
+/// A row of icon buttons: one view and three layers for all of them, where stock buttons would
+/// each bring their own. Every icon is still a separate button to VoiceOver and to the keyboard.
+final class IconStrip: NSView, NSViewToolTipOwner {
     struct Item { var glyph: Glyph; var title: String; let action: () -> Void }
-    static let itemWidth: CGFloat = 20
+    let itemWidth: CGFloat
     private(set) var items: [Item]
     var tint = NSColor.black { didSet { if oldValue != tint { recolor() } } }
+    /// Only a picture: no clicks, no highlight, nothing for VoiceOver.
+    var isDecoration = false
     /// A button that is busy: its icon makes room for a spinner and it ignores clicks.
     private(set) var busy: Int?
     private let highlight = CALayer(), lines = CAShapeLayer(), areas = CAShapeLayer()
@@ -56,8 +75,8 @@ final class NoteControls: NSView, NSViewToolTipOwner {
     private var spinner: NSProgressIndicator?
     private var tracking: NSTrackingArea?
 
-    init(_ items: [Item]) {
-        self.items = items
+    init(_ items: [Item], itemWidth: CGFloat = 20) {
+        self.items = items; self.itemWidth = itemWidth
         super.init(frame: .zero)
         wantsLayer = true
         for part in [highlight, lines, areas] { part.actions = ["position": NSNull(), "bounds": NSNull(), "path": NSNull()]; layer?.addSublayer(part) }
@@ -68,17 +87,17 @@ final class NoteControls: NSView, NSViewToolTipOwner {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    private func cell(_ index: Int) -> NSRect { NSRect(x: CGFloat(index) * Self.itemWidth, y: 0, width: Self.itemWidth, height: bounds.height) }
+    private func cell(_ index: Int) -> NSRect { NSRect(x: CGFloat(index) * itemWidth, y: 0, width: itemWidth, height: bounds.height) }
     private func index(at event: NSEvent) -> Int? {
         let point = convert(event.locationInWindow, from: nil)
         guard bounds.contains(point) else { return nil }
-        return min(items.count - 1, Int(point.x / Self.itemWidth))
+        return min(items.count - 1, Int(point.x / itemWidth))
     }
     override func layout() {
         super.layout()
         redraw()
         removeAllToolTips()
-        for index in items.indices { addToolTip(cell(index), owner: self, userData: nil) }
+        for index in items.indices where !isDecoration { addToolTip(cell(index), owner: self, userData: nil) }
     }
     override func setFrameSize(_ size: NSSize) { let changed = size != frame.size; super.setFrameSize(size); if changed { needsLayout = true } }
     override func viewDidChangeBackingProperties() {
@@ -93,7 +112,9 @@ final class NoteControls: NSView, NSViewToolTipOwner {
         lines.frame = bounds; areas.frame = bounds
         lines.path = stroke; areas.path = fill
     }
-    private func recolor() {
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); recolor() }
+    private func recolor() { effectiveAppearance.performAsCurrentDrawingAppearance(applyTint) }
+    private func applyTint() {
         lines.strokeColor = tint.withAlphaComponent(0.85).cgColor; areas.fillColor = lines.strokeColor
         highlight.backgroundColor = tint.withAlphaComponent(0.12).cgColor
     }
@@ -126,8 +147,8 @@ final class NoteControls: NSView, NSViewToolTipOwner {
         let area = NSTrackingArea(rect: bounds, options: [.activeAlways, .mouseEnteredAndExited, .mouseMoved, .inVisibleRect], owner: self)
         addTrackingArea(area); tracking = area
     }
-    override func mouseEntered(with event: NSEvent) { hovered = holdsPointer ? index(at: event) : nil }
-    override func mouseMoved(with event: NSEvent) { hovered = index(at: event) }
+    override func mouseEntered(with event: NSEvent) { hovered = holdsPointer && !isDecoration ? index(at: event) : nil }
+    override func mouseMoved(with event: NSEvent) { hovered = isDecoration ? nil : index(at: event) }
     override func mouseExited(with event: NSEvent) { hovered = nil }
     override func viewDidHide() { super.viewDidHide(); hovered = nil; pressed = nil }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -139,7 +160,7 @@ final class NoteControls: NSView, NSViewToolTipOwner {
         if let target, target == index(at: event) { perform(target) }
     }
     func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
-        items[max(0, min(items.count - 1, Int(point.x / Self.itemWidth)))].title
+        items[max(0, min(items.count - 1, Int(point.x / itemWidth)))].title
     }
 
     // MARK: Keyboard, when full keyboard access is on
@@ -157,7 +178,7 @@ final class NoteControls: NSView, NSViewToolTipOwner {
 
     // MARK: VoiceOver
     private final class Button: NSAccessibilityElement {
-        weak var controls: NoteControls?
+        weak var controls: IconStrip?
         var index = 0
         override func accessibilityPerformPress() -> Bool { controls?.perform(index); return controls != nil }
     }
@@ -166,7 +187,9 @@ final class NoteControls: NSView, NSViewToolTipOwner {
         button.setAccessibilityRole(.button); button.setAccessibilityParent(self)
         return button
     }
+    override func hitTest(_ point: NSPoint) -> NSView? { isDecoration ? nil : super.hitTest(point) }
     override func accessibilityChildren() -> [Any]? {
+        if isDecoration { return [] }
         for (index, button) in buttons.enumerated() {
             button.setAccessibilityLabel(items[index].title); button.setAccessibilityEnabled(index != busy)
             button.setAccessibilityFrameInParentSpace(cell(index))

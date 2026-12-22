@@ -90,7 +90,7 @@ extension AppDelegate {
         library?.refresh()
         let card = library?.grid.subviews.compactMap { $0 as? NoteCard }.first { $0.note != nil }
         let cardFocused = card.map { library?.window?.makeFirstResponder($0) == true } ?? false
-        let focusedControls = card?.subviews.compactMap { $0 as? NSButton }.filter { $0.toolTip == "Copy note" }.allSatisfy { !$0.isHidden } == true
+        let focusedControls = card?.controls?.isHidden == false && card?.controls?.items.first?.title == "Copy note"
 
         setPinned(first.id, pinned: false)
         bringAllForward()
@@ -142,7 +142,7 @@ extension AppDelegate {
             let hiddenCard = library?.cards.first { $0.note?.id == kept.id }
             let trashVisible = hiddenCard?.deleteButton?.isHidden == false
             capture(library?.window?.contentView, "library-hidden")
-            hiddenCard?.deleteButton?.actionHandler?()
+            hiddenCard?.deleteButton?.items.first?.action()
             let hiddenDeleted = trashVisible && store.note(kept.id) == nil
             library?.close()
             // Notes overlap freely; only a note dropped squarely on top of another stacks.

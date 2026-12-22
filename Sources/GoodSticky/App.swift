@@ -61,6 +61,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let hotKey = HotKeyManager()
     var statusItem: NSStatusItem!
     var library: LibraryController?
+    /// When the list last closed: the click on the icon that closed it must not open it again.
+    var libraryClosed = Date.distantPast
     var preferences: PreferencesController?
     var widgets: [String: WidgetController] = [:]
     private var refreshing = false
@@ -186,7 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if NSApp.currentEvent?.type == .rightMouseUp || NSApp.currentEvent?.modifierFlags.contains(.option) == true {
             makeStatusMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY - 4), in: sender)
         } else if library?.window?.isVisible == true { library?.close() }
-        else { showLibrary() }
+        else if Date().timeIntervalSince(libraryClosed) > 0.4 { showLibrary() }
     }
     func synchronize() {
         guard !refreshing else { return }; refreshing = true
@@ -281,7 +283,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let monitor = outsideClickMonitor { NSEvent.removeMonitor(monitor); outsideClickMonitor = nil }
         for widget in widgets.values { widget.returnToDesktop() }
     }
-    func showLibrary() { returnNotesToDesktop(); if library == nil { library = LibraryController() }; library?.present() }
+    func showLibrary() {
+        returnNotesToDesktop()
+        if library == nil { library = LibraryController() }
+        library?.present(under: statusItem.button.flatMap { button in button.window?.convertToScreen(button.convert(button.bounds, to: nil)) })
+    }
     func showPreferences() {
         returnNotesToDesktop()
         if preferences == nil { preferences = PreferencesController() }

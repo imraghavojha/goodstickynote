@@ -18,7 +18,7 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
     static var editorLinger: TimeInterval = 20
     let handle = DragHandle()
     /// Hover controls are built on first hover/focus; most desktop notes never need them.
-    private(set) var controls: NoteControls?
+    private(set) var controls: IconStrip?
     private var hovering = false
     let attachments = FrameStack(.vertical, spacing: 4)
     let dots = PageDots(frame: .zero)
@@ -190,11 +190,12 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
         self.textView = nil; self.scroll = nil
         display.isHidden = false
     }
+    static let buttonWidth: CGFloat = 20
     /// Positions of the hover buttons that change.
     private static let copyIndex = 0, attachIndex = 3
-    @discardableResult func ensureControls() -> NoteControls {
+    @discardableResult func ensureControls() -> IconStrip {
         if let controls { return controls }
-        let controls = NoteControls([
+        let controls = IconStrip([
             .init(glyph: .copy, title: "Copy note") { [weak self] in
                 guard let self, let note = self.note else { return }
                 NSPasteboard.general.clearContents(); NSPasteboard.general.setString(note.text, forType: .string)
@@ -223,7 +224,7 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
         }
     }
     /// Leading edge of hover button `index` (0 = copy … 5 = options), in surface coordinates.
-    func buttonX(_ index: Int) -> CGFloat { surface.bounds.width - 124 + CGFloat(index) * NoteControls.itemWidth }
+    func buttonX(_ index: Int) -> CGFloat { surface.bounds.width - 124 + CGFloat(index) * Self.buttonWidth }
     func updateControlsVisibility() {
         // AppKit may hand a note the keyboard at launch. That alone does not mean anyone is using it.
         let used = window?.isKeyWindow == true && (textView != nil || window?.firstResponder === controls)
@@ -544,7 +545,7 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
         let width = surface.bounds.width, height = surface.bounds.height
         guard width > 0, height > 0 else { return }
         handle.frame = NSRect(x: 0, y: height - 27, width: max(24, width - 126), height: 27)
-        controls?.frame = NSRect(x: buttonX(0), y: height - 25, width: NoteControls.itemWidth * 6, height: 22)
+        controls?.frame = NSRect(x: buttonX(0), y: height - 25, width: Self.buttonWidth * 6, height: 22)
         grip.frame = NSRect(x: width - 17, y: 0, width: 17, height: 17)
         let stacked = ids.count > 1
         var bottom: CGFloat = 9
@@ -723,7 +724,7 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
         controller.onTry = { [weak self] in self?.tryOn($0) }
         let popover = NSPopover(); popover.delegate = self; popover.behavior = .transient; popover.contentViewController = controller
         appearancePopover = popover
-        popover.show(relativeTo: NSRect(x: buttonX(4), y: surface.bounds.height - 26, width: NoteControls.itemWidth, height: 20), of: surface, preferredEdge: .maxY)
+        popover.show(relativeTo: NSRect(x: buttonX(4), y: surface.bounds.height - 26, width: Self.buttonWidth, height: 20), of: surface, preferredEdge: .maxY)
     }
     func popoverDidClose(_ notification: Notification) { tryOn(nil); if window?.isKeyWindow != true && !groupRaised { setLevel() }; appearancePopover = nil; checkHover() }
     /// Menus run their own tracking loop; a side note stays open until one closes.

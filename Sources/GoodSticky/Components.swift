@@ -17,17 +17,6 @@ func label(_ text: String, size: CGFloat = 13, weight: NSFont.Weight = .regular,
 
 class ActionButton: NSButton {
     var actionHandler: (() -> Void)?
-    var focusChanged: ((Bool) -> Void)?
-    override func becomeFirstResponder() -> Bool {
-        let accepted = super.becomeFirstResponder()
-        if accepted { focusChanged?(true) }
-        return accepted
-    }
-    override func resignFirstResponder() -> Bool {
-        let accepted = super.resignFirstResponder()
-        if accepted { focusChanged?(false) }
-        return accepted
-    }
     init(_ title: String = "", symbol: String? = nil, action: @escaping () -> Void) {
         super.init(frame: .zero)
         self.title = title
@@ -46,20 +35,21 @@ class ActionButton: NSButton {
     @objc func invoke() { actionHandler?() }
 }
 
+/// A rounded fill made of layer properties, so its size costs no bitmap.
 final class SurfaceView: NSView {
-    var fill: NSColor { didSet { needsDisplay = true } }
-    var radius: CGFloat
-    var stroke: NSColor?
-    init(fill: NSColor, radius: CGFloat = 12, stroke: NSColor? = nil) {
-        self.fill = fill; self.radius = radius; self.stroke = stroke
-        super.init(frame: .zero)
+    private let fill: NSColor, radius: CGFloat
+    init(fill: NSColor, radius: CGFloat = 12, frame: NSRect = .zero) {
+        self.fill = fill; self.radius = radius
+        super.init(frame: frame)
+        wantsLayer = true; layerContentsRedrawPolicy = .onSetNeedsDisplay
     }
     required init?(coder: NSCoder) { fatalError() }
-    override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
-        fill.setFill(); path.fill()
-        if let stroke { stroke.setStroke(); path.lineWidth = 1; path.stroke() }
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        layer?.backgroundColor = fill.cgColor
+        layer?.cornerRadius = radius; layer?.cornerCurve = .continuous
     }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
 }
 
 func constrain(_ view: NSView, in parent: NSView, inset: CGFloat = 0) {
@@ -206,29 +196,6 @@ func sharedSymbol(_ name: String) -> NSImage? {
     if let cached = symbolCache[name] { return cached }
     let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
     symbolCache[name] = image; return image
-}
-
-/// Borderless icon button with a soft rounded hover/press background, like toolbar buttons.
-final class IconButton: ActionButton {
-    private var pointer: PointerTracker?
-    private var hovering = false { didSet { if oldValue != hovering { needsDisplay = true } } }
-    init(_ title: String, symbol name: String, size: CGFloat = 13, action: @escaping () -> Void) {
-        super.init(title, action: action)
-        self.title = ""
-        image = symbol(name, size: size, description: title)
-        imagePosition = .imageOnly
-        contentTintColor = secondaryInk
-        pointer = PointerTracker(self, .activeInKeyWindow) { [weak self] in self?.hovering = $0 }
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); hovering = false }
-    override func draw(_ dirtyRect: NSRect) {
-        if hovering || isHighlighted {
-            NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.16 : 0.08).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
-        }
-        super.draw(dirtyRect)
-    }
 }
 
 /// A grouped settings box in the style of System Settings: rounded fill, rows separated by hairlines.
