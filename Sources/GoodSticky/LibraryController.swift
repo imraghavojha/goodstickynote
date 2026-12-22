@@ -6,6 +6,8 @@ final class LibraryPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     override func cancelOperation(_ sender: Any?) { close() }
+    /// A window without a close button would only beep.
+    override func performClose(_ sender: Any?) { close() }
     override func performKeyEquivalent(with event: NSEvent) -> Bool { super.performKeyEquivalent(with: event) || KeyCommands.perform(event) }
 }
 
@@ -169,7 +171,13 @@ final class LibraryController: NSWindowController, NSTextFieldDelegate, NSWindow
         }
     }
     /// Another window took over, unless it is this app asking a question about a note in the list.
-    func windowDidResignKey(_ notification: Notification) { if NSApp.modalWindow == nil { close() } }
+    /// It closes a moment later: closing while the keyboard changes hands would leave the note that
+    /// was clicked without it.
+    func windowDidResignKey(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            if let self, self.window?.isKeyWindow == false, NSApp.modalWindow == nil { self.close() }
+        }
+    }
     func windowWillClose(_ notification: Notification) {
         if let outsideClicks { NSEvent.removeMonitor(outsideClicks) }
         outsideClicks = nil

@@ -284,6 +284,9 @@ final class ResizeGrip: MarkView {
     override func accessibilityValue() -> Any? { guard let frame = window?.frame else { return nil }; return "\(Int(frame.width)) × \(Int(frame.height))" }
     override var acceptsFirstResponder: Bool { true }
     private var dragFrame: NSRect?
+    private var dragged = false
+    /// After a drag the keyboard goes back to the text. A plain click keeps it here, for the arrow keys.
+    var onResized: (() -> Void)?
     private var dragStart = NSPoint.zero
     override init(frame: NSRect) {
         super.init(frame: frame); toolTip = "Resize note"
@@ -302,15 +305,20 @@ final class ResizeGrip: MarkView {
     override func accessibilityPerformPress() -> Bool { window?.makeFirstResponder(self) ?? false }
     override func mouseDown(with event: NSEvent) {
         guard let window else { return }
+        dragged = false
         window.makeFirstResponder(self)
         dragFrame = window.frame; dragStart = window.convertPoint(toScreen: event.locationInWindow)
     }
     override func mouseDragged(with event: NSEvent) {
         guard let window, let initial = dragFrame else { return }
+        dragged = true
         let mouse = window.convertPoint(toScreen: event.locationInWindow)
         setSize(initial: initial, width: initial.width + mouse.x - dragStart.x, height: initial.height - mouse.y + dragStart.y)
     }
-    override func mouseUp(with event: NSEvent) { dragFrame = nil }
+    override func mouseUp(with event: NSEvent) {
+        dragFrame = nil
+        if dragged { onResized?() }
+    }
     private func setSize(initial: NSRect, width: CGFloat, height: CGFloat) {
         guard let window else { return }
         let maximum = (window.screen ?? NSScreen.main)?.visibleFrame.size ?? NSSize(width: 1920, height: 1080)

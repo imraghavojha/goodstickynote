@@ -87,6 +87,7 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
         display.canSwipe = { true }
         display.swipe.onSwipe = { [weak self] direction in self?.cycle(direction, extending: true) }
         surface.onSwipe = { [weak self] direction in self?.cycle(direction, extending: true) }
+        grip.onResized = { [weak self] in if let textView = self?.textView { self?.window?.makeFirstResponder(textView) } }
         dots.onSelect = { [weak self] index in
             guard let self, self.ids.indices.contains(index) else { return }
             self.select(self.ids[index])

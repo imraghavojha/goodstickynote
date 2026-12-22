@@ -19,7 +19,8 @@ final class NoteStore {
     private var firstUnsaved = Date.distantFuture, lastUnsaved = Date.distantPast
     private var pendingFileDeletions = Set<String>()
     private let importer = DispatchQueue(label: "app.goodsticky.attachments", qos: .utility)
-    private let writer = DispatchQueue(label: "app.goodsticky.persistence", qos: .utility)
+    /// Saves are tiny but they are someone's words: a busy Mac must not put them off.
+    private let writer = DispatchQueue(label: "app.goodsticky.persistence", qos: .userInitiated)
     /// Each note as last written. Only the writer queue touches it.
     private var written: [UUID: (note: StickyNote, json: Data)] = [:]
     private(set) var loadFailed = false

@@ -5,6 +5,8 @@ final class NoteTextView: NSTextView {
     private var pendingEdits: [(NoteHistory.Edit, NSRange)] = []
     private var composing = false
     override var undoManager: UndoManager? { history?.manager }
+    /// One click puts the caret in a note, also when another window has the keyboard.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
         guard super.shouldChangeText(in: affectedCharRange, replacementString: replacementString) else { return false }
         if let replacementString, NSMaxRange(affectedCharRange) <= (textStorage?.length ?? 0) {
