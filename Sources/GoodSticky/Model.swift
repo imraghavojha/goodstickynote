@@ -42,8 +42,15 @@ struct StickyNote: Codable, Identifiable, Equatable {
     var attachments: [Attachment] = []
     var created = Date()
     var modified = Date()
+    /// Lists and labels show a line or two, so they never walk a long note.
+    private var opening: String { String(text.unicodeScalars.prefix(600)) }
+    /// The first line that is not empty.
     var title: String {
-        text.split(maxSplits: 1, whereSeparator: \.isNewline).first.map(String.init) ?? "Untitled note"
+        opening.split(maxSplits: 1, whereSeparator: \.isNewline).first.map(String.init) ?? "Untitled note"
+    }
+    /// The first line with words on it after the title.
+    var subtitle: String {
+        opening.split(whereSeparator: \.isNewline).dropFirst().lazy.map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
     }
     var theme: NoteTheme { .get(themeID) }
     var dockEdge: DockEdge? { dock.flatMap(DockEdge.init) }

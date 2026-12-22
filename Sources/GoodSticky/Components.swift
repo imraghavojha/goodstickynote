@@ -73,6 +73,44 @@ func constrain(_ view: NSView, in parent: NSView, inset: CGFloat = 0) {
     ])
 }
 
+extension NSView {
+    /// Whether the pointer is over the view right now, whatever the events so far have said.
+    var holdsPointer: Bool { window.map { bounds.contains(convert($0.mouseLocationOutsideOfEventStream, from: nil)) } ?? false }
+}
+
+/// Tells a view when the pointer enters and leaves it. AppKit can lose the exit event when the
+/// pointer flicks across, above all while the view is changing because it was entered. That
+/// would leave the view hovered for good, so each entry is checked and tracking restarted if needed.
+final class PointerTracker: NSResponder {
+    private weak var view: NSView?
+    private let options: NSTrackingArea.Options, onChange: (Bool) -> Void
+    private var area: NSTrackingArea?, check: Timer?
+    /// Every entry is reported, even twice in a row: a window put away under the pointer never reports it leaving.
+    private var inside = false { didSet { if inside || oldValue { onChange(inside) } } }
+    init(_ view: NSView, _ active: NSTrackingArea.Options = .activeAlways, onChange: @escaping (Bool) -> Void) {
+        self.view = view; options = [active, .mouseEnteredAndExited, .inVisibleRect]; self.onChange = onChange
+        super.init(); restart()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    deinit { check?.invalidate() }
+    private func restart() {
+        guard let view else { return }
+        if let area { view.removeTrackingArea(area) }
+        let fresh = NSTrackingArea(rect: view.bounds, options: options, owner: self)
+        view.addTrackingArea(fresh); area = fresh
+    }
+    private func verify() {
+        let present = view?.holdsPointer == true
+        if !present { restart() }
+        inside = present
+    }
+    override func mouseEntered(with event: NSEvent) {
+        verify(); check?.invalidate()
+        if inside { check = WidgetController.after(0.2) { [weak self] in if self?.view?.holdsPointer != true { self?.verify() } } }
+    }
+    override func mouseExited(with event: NSEvent) { check?.invalidate(); check = nil; inside = false }
+}
+
 final class FlippedView: NSView { override var isFlipped: Bool { true } }
 
 final class SwatchButton: NSButton {
@@ -170,24 +208,17 @@ func sharedSymbol(_ name: String) -> NSImage? {
 
 /// Borderless icon button with a soft rounded hover/press background, like toolbar buttons.
 final class IconButton: ActionButton {
-    private var tracking: NSTrackingArea?
-    private var hovering = false { didSet { needsDisplay = true } }
+    private var pointer: PointerTracker?
+    private var hovering = false { didSet { if oldValue != hovering { needsDisplay = true } } }
     init(_ title: String, symbol name: String, size: CGFloat = 13, action: @escaping () -> Void) {
         super.init(title, action: action)
         self.title = ""
         image = symbol(name, size: size, description: title)
         imagePosition = .imageOnly
         contentTintColor = secondaryInk
+        pointer = PointerTracker(self, .activeInKeyWindow) { [weak self] in self?.hovering = $0 }
     }
     required init?(coder: NSCoder) { fatalError() }
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        tracking = NSTrackingArea(rect: bounds, options: [.activeInKeyWindow, .mouseEnteredAndExited, .inVisibleRect], owner: self)
-        addTrackingArea(tracking!)
-    }
-    override func mouseEntered(with event: NSEvent) { hovering = true }
-    override func mouseExited(with event: NSEvent) { hovering = false }
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); hovering = false }
     override func draw(_ dirtyRect: NSRect) {
         if hovering || isHighlighted {

@@ -18,10 +18,7 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
     static var editorLinger: TimeInterval = 20
     let handle = DragHandle()
     /// Hover controls are built on first hover/focus; most desktop notes never need them.
-    private(set) var controls: FrameStack?
-    private var copyButton: ActionButton?
-    private var attachButton: ActionButton?
-    private var importSpinner: NSProgressIndicator?
+    private(set) var controls: NoteControls?
     private var hovering = false
     let attachments = FrameStack(.vertical, spacing: 4)
     let dots = PageDots(frame: .zero)
@@ -142,7 +139,7 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
             scroll.layoutSubtreeIfNeeded()
             if display.offset > 0 { scroll.contentView.scroll(to: NSPoint(x: 0, y: display.offset)); scroll.reflectScrolledClipView(scroll.contentView) }
             display.isHidden = true
-            setEditingServices(window?.isKeyWindow == true)
+            setEditingServices(window?.isKeyWindow == true); updateControlsVisibility()
         }
         switch event?.type {
         case .leftMouseDown?, .rightMouseDown?:
@@ -193,43 +190,44 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
         self.textView = nil; self.scroll = nil
         display.isHidden = false
     }
-    @discardableResult func ensureControls() -> FrameStack {
+    /// Positions of the hover buttons that change.
+    private static let copyIndex = 0, attachIndex = 3
+    @discardableResult func ensureControls() -> NoteControls {
         if let controls { return controls }
-        let copy = ActionButton("Copy note", symbol: "doc.on.doc") { [weak self] in
-            guard let self, let note = self.note else { return }
-            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(note.text, forType: .string)
-            self.copyButton?.image = sharedSymbol("checkmark")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-                self?.copyButton?.image = sharedSymbol("doc.on.doc")
-            }
-        }
-        let snooze = ActionButton("Snooze note", symbol: "moon.zzz") { [weak self] in self?.showSnoozeMenu() }
-        let hide = ActionButton("Hide note", symbol: "minus") { [weak self] in
-            guard let self else { return }; self.store.update(self.activeID) { $0.hidden = true }
-        }
-        let attach = ActionButton("Attach files", symbol: "paperclip") { [weak self] in self?.showAttachments() }
-        let appearance = ActionButton("Appearance", symbol: "paintpalette") { [weak self] in self?.showAppearance() }
-        let menu = ActionButton("Note options", symbol: "ellipsis") { [weak self] in self?.showMenu() }
-        let stack = FrameStack(.horizontal); stack.isHidden = true
-        for button in [copy, snooze, hide, attach, appearance, menu] { stack.addArrangedSubview(button, length: Self.buttonWidth) }
-        copyButton = copy; attachButton = attach; controls = stack
-        surface.addSubview(stack)
+        let controls = NoteControls([
+            .init(glyph: .copy, title: "Copy note") { [weak self] in
+                guard let self, let note = self.note else { return }
+                NSPasteboard.general.clearContents(); NSPasteboard.general.setString(note.text, forType: .string)
+                self.controls?.show(.done, at: Self.copyIndex)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.controls?.show(.copy, at: Self.copyIndex) }
+            },
+            .init(glyph: .snooze, title: "Snooze note") { [weak self] in self?.showSnoozeMenu() },
+            .init(glyph: .hide, title: "Hide note") { [weak self] in
+                guard let self else { return }; self.store.update(self.activeID) { $0.hidden = true }
+            },
+            .init(glyph: .attach, title: "Attach files") { [weak self] in self?.showAttachments() },
+            .init(glyph: .appearance, title: "Appearance") { [weak self] in self?.showAppearance() },
+            .init(glyph: .options, title: "Note options") { [weak self] in self?.showMenu() }
+        ])
+        controls.isHidden = true
+        self.controls = controls
+        surface.addSubview(controls)
         styleControls(); layoutNote()
-        return stack
+        return controls
     }
     func styleControls() {
         guard let controls, let note else { return }
-        for case let button as NSButton in controls.arrangedSubviews { button.contentTintColor = note.theme.ink }
-        if let attachButton, importsInProgress == 0 {
-            attachButton.toolTip = note.attachments.isEmpty ? "Attach files" : "\(note.attachments.count) \(note.attachments.count == 1 ? "attachment" : "attachments")"
-            attachButton.setAccessibilityLabel(attachButton.toolTip)
+        controls.tint = note.theme.ink
+        if importsInProgress == 0 {
+            controls.rename(Self.attachIndex, note.attachments.isEmpty ? "Attach files" : "\(note.attachments.count) \(note.attachments.count == 1 ? "attachment" : "attachments")")
         }
     }
-    static let buttonWidth: CGFloat = 20
     /// Leading edge of hover button `index` (0 = copy … 5 = options), in surface coordinates.
-    func buttonX(_ index: Int) -> CGFloat { surface.bounds.width - 124 + CGFloat(index) * Self.buttonWidth }
+    func buttonX(_ index: Int) -> CGFloat { surface.bounds.width - 124 + CGFloat(index) * NoteControls.itemWidth }
     func updateControlsVisibility() {
-        let visible = hovering || window?.isKeyWindow == true || importsInProgress > 0
+        // AppKit may hand a note the keyboard at launch. That alone does not mean anyone is using it.
+        let used = window?.isKeyWindow == true && (textView != nil || window?.firstResponder === controls)
+        let visible = hovering || used || importsInProgress > 0
         if visible { ensureControls() }
         controls?.isHidden = !visible
     }
@@ -523,7 +521,7 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
         let width = surface.bounds.width, height = surface.bounds.height
         guard width > 0, height > 0 else { return }
         handle.frame = NSRect(x: 0, y: height - 27, width: max(24, width - 126), height: 27)
-        controls?.frame = NSRect(x: buttonX(0), y: height - 25, width: Self.buttonWidth * 6, height: 22)
+        controls?.frame = NSRect(x: buttonX(0), y: height - 25, width: NoteControls.itemWidth * 6, height: 22)
         grip.frame = NSRect(x: width - 17, y: 0, width: 17, height: 17)
         let stacked = ids.count > 1
         var bottom: CGFloat = 9
@@ -549,7 +547,7 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
         scroll?.frame = display.frame
     }
     override func close() {
-        importSpinner?.stopAnimation(nil); appearancePopover?.close(); endEditingWork?.cancel()
+        controls?.setBusy(nil); appearancePopover?.close(); endEditingWork?.cancel()
         stopHoverTracking(); tab?.close(); tab = nil
         super.close()
     }
@@ -609,7 +607,7 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
     func returnToDesktop() { groupRaised = false; transientFront = false; setLevel() }
     func windowDidResignKey(_ notification: Notification) {
         transientFront = false; if !groupRaised && appearancePopover?.isShown != true && window?.attachedSheet == nil { setLevel() }
-        setEditingServices(false); updateControlsVisibility(); scheduleEndEditing(); checkHover()
+        setEditingServices(false); updateControlsVisibility(); scheduleEndEditing(); checkHover(); updateTitle()
         if AppDelegate.shared.library?.window?.isVisible == true { AppDelegate.shared.library?.refresh() }
     }
     func windowDidBecomeKey(_ notification: Notification) { endEditingWork?.cancel(); setEditingServices(true); updateControlsVisibility() }
@@ -627,30 +625,23 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
     @objc func redo(_ sender: Any?) { store.history(for: activeID).redo() }
     func textDidChange(_ notification: Notification) {
         guard let textView else { return }
+        // Runs on every keystroke. Anything derived from the text waits until typing stops.
         store.update(activeID, notify: false) { $0.text = textView.string }
-        let title = note?.title ?? "Untitled note"
-        if window?.title != title { window?.title = title }
+    }
+    /// The window title, which VoiceOver reads, follows the first line once the note loses focus.
+    private func updateTitle() {
+        guard let title = note?.title, window?.title != title else { return }
+        window?.title = title
     }
     func addFiles(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
         importsInProgress += 1; ensureControls(); updateControlsVisibility()
-        if let button = attachButton {
-            if importSpinner == nil {
-                let spinner = NSProgressIndicator(frame: NSRect(x: 3, y: 4, width: 15, height: 15))
-                spinner.style = .spinning; spinner.controlSize = .small; spinner.isDisplayedWhenStopped = false
-                spinner.setAccessibilityLabel("Importing files"); button.addSubview(spinner); importSpinner = spinner
-            }
-            button.image = nil; button.isEnabled = false; button.toolTip = "Importing files"
-        }
-        importSpinner?.isHidden = false; importSpinner?.startAnimation(nil)
+        controls?.rename(Self.attachIndex, "Importing files"); controls?.setBusy(Self.attachIndex)
         store.attach(urls, to: activeID) { [weak self] in
             guard let self else { return }
             self.importsInProgress -= 1
             if self.importsInProgress == 0 {
-                self.importSpinner?.stopAnimation(nil); self.importSpinner?.isHidden = true
-                if let button = self.attachButton {
-                    button.image = sharedSymbol("paperclip"); button.isEnabled = true
-                }
+                self.controls?.setBusy(nil)
                 self.styleControls()
                 self.hovering = self.surface.bounds.contains(self.surface.convert(self.window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil))
                 self.updateControlsVisibility(); self.checkHover()
@@ -708,7 +699,7 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
         let controller = NoteAppearanceController(noteID: activeID)
         let popover = NSPopover(); popover.delegate = self; popover.behavior = .transient; popover.contentViewController = controller
         appearancePopover = popover
-        popover.show(relativeTo: NSRect(x: buttonX(4), y: surface.bounds.height - 26, width: Self.buttonWidth, height: 20), of: surface, preferredEdge: .maxY)
+        popover.show(relativeTo: NSRect(x: buttonX(4), y: surface.bounds.height - 26, width: NoteControls.itemWidth, height: 20), of: surface, preferredEdge: .maxY)
     }
     func popoverDidClose(_ notification: Notification) { if window?.isKeyWindow != true && !groupRaised { setLevel() }; appearancePopover = nil; checkHover() }
     /// Menus run their own tracking loop; a side note stays open until one closes.

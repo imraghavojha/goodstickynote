@@ -18,13 +18,14 @@ final class WidgetSurface: NSView {
     var onDrop: (([URL]) -> Void)?
     var onLayout: (() -> Void)?
     override func layout() { super.layout(); onLayout?() }
-    private var tracking: NSTrackingArea?
+    private var pointer: PointerTracker?
     private var dropping = false
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         registerForDraggedTypes([.fileURL])
+        pointer = PointerTracker(self) { [weak self] in self?.onHover?($0) }
     }
     required init?(coder: NSCoder) { fatalError() }
     override var wantsUpdateLayer: Bool { true }
@@ -40,14 +41,6 @@ final class WidgetSurface: NSView {
         // Three-finger "swipe between pages" delivers discrete swipe events.
         if event.deltaX != 0 { onSwipe?(event.deltaX > 0 ? -1 : 1) } else { super.swipe(with: event) }
     }
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        tracking = NSTrackingArea(rect: bounds, options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect], owner: self)
-        addTrackingArea(tracking!)
-    }
-    override func mouseEntered(with event: NSEvent) { onHover?(true) }
-    override func mouseExited(with event: NSEvent) { onHover?(false) }
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         dropping = true; needsDisplay = true; return .copy
     }
@@ -81,11 +74,12 @@ final class DockTabView: NSView {
     var ink = NSColor.black { didSet { needsDisplay = true } }
     var edge = DockEdge.right { didSet { needsDisplay = true } }
     var onOpen: ((Bool) -> Void)?
-    private var tracking: NSTrackingArea?
+    private var pointer: PointerTracker?
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true; layerContentsRedrawPolicy = .onSetNeedsDisplay
         setAccessibilityElement(true); setAccessibilityRole(.button)
+        pointer = PointerTracker(self) { [weak self] in if $0 { self?.onOpen?(false) } }
     }
     required init?(coder: NSCoder) { fatalError() }
     override var wantsUpdateLayer: Bool { true }
@@ -97,14 +91,7 @@ final class DockTabView: NSView {
         layer.maskedCorners = edge == .right ? [.layerMinXMinYCorner, .layerMinXMaxYCorner] : [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         layer.borderColor = ink.withAlphaComponent(0.22).cgColor; layer.borderWidth = 0.5
     }
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        tracking = NSTrackingArea(rect: bounds, options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect], owner: self)
-        addTrackingArea(tracking!)
-    }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseEntered(with event: NSEvent) { onOpen?(false) }
     override func mouseDown(with event: NSEvent) { onOpen?(true) }
     override func accessibilityPerformPress() -> Bool { onOpen?(true); return true }
 }
@@ -153,7 +140,8 @@ final class DragHandle: ShapeMarkView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) {
         guard let window else { return }
-        start = NSEvent.mouseLocation; origin = window.frame.origin
+        // Where the button went down, not where the pointer has moved to since.
+        start = window.convertPoint(toScreen: event.locationInWindow); origin = window.frame.origin
         NSCursor.closedHand.push()
         onBegin?()
     }

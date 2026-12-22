@@ -15,10 +15,13 @@ final class NoteStore {
     var onError: ((String) -> Void)?
     let directory: URL
     private var histories: [UUID: NoteHistory] = [:]
-    private var pendingSave: DispatchWorkItem?
+    private var saveTimer: Timer?
+    private var firstUnsaved = Date.distantFuture, lastUnsaved = Date.distantPast
     private var pendingFileDeletions = Set<String>()
     private let importer = DispatchQueue(label: "app.goodsticky.attachments", qos: .utility)
     private let writer = DispatchQueue(label: "app.goodsticky.persistence", qos: .utility)
+    /// Each note as last written. Only the writer queue touches it.
+    private var written: [UUID: (note: StickyNote, json: Data)] = [:]
     private(set) var loadFailed = false
 
     init(directory: URL? = nil) {
@@ -168,13 +171,33 @@ final class NoteStore {
     private func snapshot() -> SavedState {
         SavedState(notes: notes, preferences: preferences, pendingFileDeletions: Array(pendingFileDeletions))
     }
+    /// The whole library as JSON. A note that has not changed since the last save is copied, not encoded again.
+    private func encode(_ state: SavedState) throws -> Data {
+        let encoder = JSONEncoder()
+        var next: [UUID: (note: StickyNote, json: Data)] = [:]
+        next.reserveCapacity(state.notes.count)
+        var data = Data(#"{"notes":["#.utf8)
+        for (index, note) in state.notes.enumerated() {
+            let entry: (note: StickyNote, json: Data)
+            if let old = written[note.id], old.note == note { entry = old } else { entry = (note, try encoder.encode(note)) }
+            next[note.id] = entry
+            if index > 0 { data.append(UInt8(ascii: ",")) }
+            data.append(entry.json)
+        }
+        data.append(contentsOf: #"],"preferences":"#.utf8); data.append(try encoder.encode(state.preferences))
+        data.append(contentsOf: #","pendingFileDeletions":"#.utf8); data.append(try encoder.encode(state.pendingFileDeletions ?? []))
+        data.append(UInt8(ascii: "}"))
+        written = next
+        return data
+    }
     // The atomic library commit always precedes file cleanup. Persisted tombstones
     // let a later save retry cleanup if the process exits between these operations.
     private func commit(_ state: SavedState) throws -> Set<String> {
-        try JSONEncoder().encode(state).write(to: directory.appendingPathComponent("notes.json"), options: .atomic)
+        try encode(state).write(to: directory.appendingPathComponent("notes.json"), options: .atomic)
+        guard let doomed = state.pendingFileDeletions, !doomed.isEmpty else { return [] }
         let referenced = Set(state.notes.flatMap { $0.attachments.map(\.storedName) })
         var removed = Set<String>()
-        for name in state.pendingFileDeletions ?? [] where !referenced.contains(name) {
+        for name in doomed where !referenced.contains(name) {
             // Tombstones only name files in this library, never an arbitrary path.
             guard !name.isEmpty, name != ".", name != "..", URL(fileURLWithPath: name).lastPathComponent == name else { continue }
             let file = directory.appendingPathComponent("Attachments").appendingPathComponent(name)
@@ -185,25 +208,41 @@ final class NoteStore {
         }
         return removed
     }
+    private static let saveDelay: TimeInterval = 0.35, longestUnsaved: TimeInterval = 3
+    /// Saves once typing pauses, and at least every few seconds while it does not. An edit
+    /// only notes the time: copying the notes here would make every keystroke copy them all.
     func save() {
         guard !loadFailed else { return }
-        pendingSave?.cancel()
+        let now = Date()
+        lastUnsaved = now
+        if firstUnsaved == .distantFuture { firstUnsaved = now }
+        if saveTimer == nil { armSave(at: now + Self.saveDelay) }
+    }
+    private func armSave(at date: Date) {
+        let timer = Timer(fire: date, interval: 0, repeats: false) { [weak self] _ in self?.saveIfQuiet() }
+        RunLoop.main.add(timer, forMode: .common); saveTimer = timer
+    }
+    private func saveIfQuiet() {
+        let due = min(lastUnsaved + Self.saveDelay, firstUnsaved + Self.longestUnsaved)
+        guard Date() >= due else { armSave(at: due); return }
+        settleSave()
+        // The editor hands over a bridged string that is slow to walk. Convert it once, after typing.
+        for index in notes.indices where !notes[index].text.isContiguousUTF8 { notes[index].text.makeContiguousUTF8() }
         let state = snapshot()
-        let work = DispatchWorkItem { [weak self] in
+        writer.async { [weak self] in
             guard let self else { return }
             do {
                 let removed = try self.commit(state)
-                DispatchQueue.main.async { self.pendingFileDeletions.subtract(removed) }
+                if !removed.isEmpty { DispatchQueue.main.async { self.pendingFileDeletions.subtract(removed) } }
             } catch {
                 DispatchQueue.main.async { self.onError?("Couldn’t save your notes: \(error.localizedDescription)") }
             }
         }
-        pendingSave = work
-        writer.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
+    private func settleSave() { saveTimer?.invalidate(); saveTimer = nil; firstUnsaved = .distantFuture }
     func flush() throws {
         guard !loadFailed else { return }
-        pendingSave?.cancel()
+        settleSave()
         let state = snapshot()
         let removed = try writer.sync { try commit(state) }
         pendingFileDeletions.subtract(removed)

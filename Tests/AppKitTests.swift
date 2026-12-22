@@ -212,7 +212,7 @@ extension AppDelegate {
             let napper = store.add(text: "Nap")
             let napWidget = widgets[napper.id.uuidString]!
             napWidget.ensureControls()
-            let snoozeButton = (napWidget.controls?.arrangedSubviews.map(\.toolTip) ?? []).prefix(2) == ["Copy note", "Snooze note"]
+            let snoozeButton = (napWidget.controls?.items.map(\.title) ?? []).prefix(2) == ["Copy note", "Snooze note"]
             napWidget.snooze(until: Date().addingTimeInterval(0.3))
             let snoozed = store.note(napper.id)?.hidden == true && store.note(napper.id)?.snoozedUntil != nil && widgets[napper.id.uuidString] == nil
             WidgetController.after(2.8) { [self] in

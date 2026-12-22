@@ -16,8 +16,13 @@ final class LibraryController: NSWindowController, NSSearchFieldDelegate, NSWind
     let filter = NSSegmentedControl(labels: ["On Desktop", "Hidden", "All"], trackingMode: .selectOne, target: nil, action: nil)
     let empty = EmptyStateView()
     let hint = label("", size: 11, color: tertiaryInk)
-    private(set) var cards: [NoteCard] = []
-    private static let cardHeight: CGFloat = 74, cardGap: CGFloat = 6
+    /// Every note in the current list. Only rows near the visible part have a card.
+    private(set) var rows: [StickyNote] = []
+    private var realized: [UUID: NoteCard] = [:]
+    var cards: [NoteCard] { rows.compactMap { realized[$0.id] } }
+    private static let cardHeight: CGFloat = 74, cardGap: CGFloat = 6, pitch = cardHeight + cardGap
+    /// Rows kept ready above and below the visible part.
+    private static let spareRows = 4
 
     init() {
         let window = LibraryWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 520), styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
@@ -54,25 +59,19 @@ final class LibraryController: NSWindowController, NSSearchFieldDelegate, NSWind
         ])
         root.layoutSubtreeIfNeeded(); refresh()
         NotificationCenter.default.addObserver(self, selector: #selector(layoutRows), name: NSWindow.didResizeNotification, object: window)
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(layoutCards), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
     }
     required init?(coder: NSCoder) { fatalError() }
     @objc func newNote() { AppDelegate.shared.createNote() }
     @objc func filterChanged() { refresh() }
     func refresh() {
         let store = NoteStore.shared
-        let existing = Dictionary(uniqueKeysWithValues: cards.compactMap { card in card.note.map { ($0.id, card) } })
         let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let notes = store.notes.filter {
+        rows = store.notes.filter {
             (filter.selectedSegment == 2 || (filter.selectedSegment == 1 ? $0.hidden : !$0.hidden)) &&
-            (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.text.localizedCaseInsensitiveContains(query) || $0.attachments.contains { $0.name.localizedCaseInsensitiveContains(query) })
+            (query.isEmpty || $0.text.localizedCaseInsensitiveContains(query) || $0.title.localizedCaseInsensitiveContains(query) || $0.attachments.contains { $0.name.localizedCaseInsensitiveContains(query) })
         }.sorted { $0.modified > $1.modified }
-        let focusedID = (window?.firstResponder as? NoteCard)?.note?.id
-        let previous = cards
-        cards = notes.map { note in existing[note.id].flatMap { $0.note == note ? $0 : nil } ?? NoteCard(note: note) }
-        let retained = Set(cards.map(ObjectIdentifier.init))
-        previous.filter { !retained.contains(ObjectIdentifier($0)) }.forEach { $0.removeFromSuperview() }
-        for card in cards where card.superview == nil { grid.addSubview(card) }
-        if let focusedID, let card = cards.first(where: { $0.note?.id == focusedID }), window?.firstResponder !== card { window?.makeFirstResponder(card) }
         let visible = store.notes.filter { !$0.hidden }.count, hidden = store.notes.count - visible
         filter.setLabel("On Desktop  \(visible)", forSegment: 0); filter.setLabel("Hidden  \(hidden)", forSegment: 1); filter.setLabel("All  \(store.notes.count)", forSegment: 2)
         count.stringValue = store.notes.isEmpty ? "No notes yet" : "\(visible) on desktop · \(hidden) hidden"
@@ -80,25 +79,53 @@ final class LibraryController: NSWindowController, NSSearchFieldDelegate, NSWind
         if !query.isEmpty { empty.configure(symbol: "magnifyingglass", title: "No matches", detail: "Nothing matches “\(query)”.") }
         else if filter.selectedSegment == 1 { empty.configure(symbol: "eye.slash", title: "No hidden notes", detail: "Notes you hide are kept here. Empty notes are deleted when hidden.") }
         else { empty.configure(symbol: "note.text", title: "Your desktop is clear", detail: "Click New Note or press \(HotKeyManager.display(store.preferences)).") }
-        empty.isHidden = !cards.isEmpty
+        empty.isHidden = !rows.isEmpty
         layoutRows()
     }
     @objc func layoutRows() {
-        let width = max(280, scroll.contentSize.width)
-        for (index, card) in cards.enumerated() {
-            card.frame = NSRect(x: 12, y: CGFloat(index) * (Self.cardHeight + Self.cardGap), width: width - 24, height: Self.cardHeight)
-        }
-        grid.frame = NSRect(x: 0, y: 0, width: width, height: max(scroll.contentSize.height - 12, CGFloat(cards.count) * (Self.cardHeight + Self.cardGap)))
+        grid.frame = NSRect(x: 0, y: 0, width: max(280, scroll.contentSize.width), height: max(scroll.contentSize.height - 12, CGFloat(rows.count) * Self.pitch))
+        layoutCards()
+    }
+    /// Builds the cards that have come into view and drops the ones that have left it.
+    @objc private func layoutCards() {
+        let visible = scroll.documentVisibleRect
+        let first = max(0, Int(visible.minY / Self.pitch) - Self.spareRows)
+        let last = min(rows.count, Int(visible.maxY / Self.pitch) + 1 + Self.spareRows)
+        let focused = focusedCard
+        var wanted: [UUID: NoteCard] = [:]
+        for index in first..<max(first, last) { place(rows[index], at: index, into: &wanted) }
+        // A card with keyboard focus stays, however far the list scrolls.
+        if let id = focused?.note?.id, wanted[id] == nil, let index = rows.firstIndex(where: { $0.id == id }) { place(rows[index], at: index, into: &wanted) }
+        let previous = realized; realized = wanted
+        if let focused, let id = focused.note?.id, let card = wanted[id], card !== focused { window?.makeFirstResponder(card) }
+        for (id, card) in previous where wanted[id] !== card { card.removeFromSuperview() }
+    }
+    private func place(_ note: StickyNote, at index: Int, into wanted: inout [UUID: NoteCard]) {
+        let card = realized[note.id].flatMap { $0.note == note ? $0 : nil } ?? NoteCard(note: note)
+        let frame = rowFrame(index)
+        if card.frame != frame { card.frame = frame }
+        if card.superview == nil { grid.addSubview(card) }
+        wanted[note.id] = card
+    }
+    private func rowFrame(_ index: Int) -> NSRect { NSRect(x: 12, y: CGFloat(index) * Self.pitch, width: grid.bounds.width - 24, height: Self.cardHeight) }
+    private var focusedCard: NoteCard? {
+        var view = window?.firstResponder as? NSView
+        while let current = view { if let card = current as? NoteCard { return card }; view = current.superview }
+        return nil
+    }
+    func focusRow(_ index: Int) {
+        guard rows.indices.contains(index) else { return }
+        grid.scrollToVisible(rowFrame(index).insetBy(dx: 0, dy: -8)); layoutCards()
+        window?.makeFirstResponder(realized[rows[index].id])
     }
     func moveFocus(from card: NoteCard, by offset: Int) {
-        guard let index = cards.firstIndex(where: { $0 === card }) else { return }
-        let target = cards[max(0, min(cards.count - 1, index + offset))]
-        window?.makeFirstResponder(target); target.scrollToVisible(target.bounds.insetBy(dx: 0, dy: -8))
+        guard let index = rows.firstIndex(where: { $0.id == card.note?.id }) else { return }
+        focusRow(max(0, min(rows.count - 1, index + offset)))
     }
     func controlTextDidChange(_ obj: Notification) { refresh() }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         // ↓ from the search field moves into the list; Return opens the first result.
-        if selector == #selector(NSResponder.moveDown(_:)), let first = cards.first { window?.makeFirstResponder(first); return true }
+        if selector == #selector(NSResponder.moveDown(_:)), !rows.isEmpty { focusRow(0); return true }
         if selector == #selector(NSResponder.insertNewline(_:)), let first = cards.first, !search.stringValue.isEmpty { _ = first.accessibilityPerformPress(); return true }
         return false
     }
@@ -131,7 +158,7 @@ final class EmptyStateView: NSStackView {
 
 final class NoteCard: NSView {
     let note: StickyNote?
-    private var tracking: NSTrackingArea?
+    private var pointer: PointerTracker?
     private var hovering = false
     private var buttons: [IconButton] = []
     /// Hidden notes keep a one-click delete visible at all times; no confirmation.
@@ -140,6 +167,7 @@ final class NoteCard: NSView {
     private static let relative: RelativeDateTimeFormatter = { let f = RelativeDateTimeFormatter(); f.unitsStyle = .short; return f }()
     init(note: StickyNote?) {
         self.note = note; super.init(frame: .zero)
+        pointer = PointerTracker(self) { [weak self] in self?.hovering = $0; self?.updateControls() }
         setAccessibilityElement(true); setAccessibilityRole(.button); setAccessibilityLabel(note?.title ?? "New note")
         guard let note else { return }
         setAccessibilityHelp(note.hidden ? "Hidden note. Press to show it on the desktop." : "Press to bring this note forward for editing.")
@@ -192,12 +220,6 @@ final class NoteCard: NSView {
         let focus = window?.firstResponder as? NSView
         showControls(hovering || focus === self || focus?.isDescendant(of: self) == true)
     }
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas(); if let tracking { removeTrackingArea(tracking) }
-        tracking = NSTrackingArea(rect: bounds, options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect], owner: self); addTrackingArea(tracking!)
-    }
-    override func mouseEntered(with event: NSEvent) { hovering = true; updateControls() }
-    override func mouseExited(with event: NSEvent) { hovering = false; updateControls() }
     override func layout() {
         super.layout()
         for (index, button) in buttons.enumerated() { button.frame = NSRect(x: bounds.width - 36 - CGFloat(index) * 30, y: (bounds.height - 26) / 2, width: 28, height: 26) }
@@ -214,7 +236,7 @@ final class NoteCard: NSView {
         case 36, 49, 76: _ = accessibilityPerformPress()
         case 125: AppDelegate.shared.library?.moveFocus(from: self, by: 1)
         case 126:
-            if AppDelegate.shared.library?.cards.first === self { window?.makeFirstResponder(AppDelegate.shared.library?.search) }
+            if AppDelegate.shared.library?.rows.first?.id == note?.id { window?.makeFirstResponder(AppDelegate.shared.library?.search) }
             else { AppDelegate.shared.library?.moveFocus(from: self, by: -1) }
         case 51, 117: if let note { AppDelegate.shared.confirmDelete(note.id) }
         default: super.keyDown(with: event)
@@ -286,9 +308,9 @@ final class NoteCard: NSView {
         let shown = buttons.filter { !$0.isHidden }.count
         let available = bounds.width - textX - (shown > 0 ? CGFloat(shown) * 30 + 14 : 12)
         let style = NSMutableParagraphStyle(); style.lineBreakMode = .byTruncatingTail
-        let title = note.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Empty note" : note.title
+        let title = note.text.allSatisfy(\.isWhitespace) ? "Empty note" : note.title
         (title as NSString).draw(in: NSRect(x: textX, y: bounds.height - 29, width: available, height: 18), withAttributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: note.text.isEmpty ? secondaryInk : primaryInk, .paragraphStyle: style])
-        let body = note.text.split(whereSeparator: \.isNewline).dropFirst().map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
+        let body = note.subtitle
         let preview = body.isEmpty ? (note.attachments.isEmpty ? "No additional text" : note.attachments.map(\.name).joined(separator: ", ")) : body
         (preview as NSString).draw(in: NSRect(x: textX, y: bounds.height - 47, width: available, height: 16), withAttributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: secondaryInk, .paragraphStyle: style])
         var meta = [Date().timeIntervalSince(note.modified) < 60 ? "Edited just now" : "Edited " + Self.relative.localizedString(for: note.modified, relativeTo: Date())]
