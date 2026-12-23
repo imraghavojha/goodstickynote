@@ -211,7 +211,7 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
             .init(glyph: .appearance, title: "Appearance") { [weak self] in self?.showAppearance() },
             .init(glyph: .options, title: "Note options") { [weak self] in self?.showMenu() }
         ])
-        controls.isHidden = true
+        controls.isShown = false
         self.controls = controls
         surface.addSubview(controls)
         controls.tint = surface.theme.ink
@@ -231,7 +231,7 @@ final class WidgetController: NSWindowController, NSWindowDelegate, NSTextViewDe
         let used = window?.isKeyWindow == true && (textView != nil || window?.firstResponder === controls)
         let visible = hovering || used || importsInProgress > 0
         if visible { ensureControls() }
-        controls?.isHidden = !visible
+        controls?.isShown = visible
     }
     func setEditingServices(_ editing: Bool) {
         // Idle desktop notes skip spelling markers, so the spell checker never loads until someone edits.

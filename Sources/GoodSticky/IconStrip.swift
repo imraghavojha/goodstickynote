@@ -66,6 +66,9 @@ final class IconStrip: NSView, NSViewToolTipOwner {
     let itemWidth: CGFloat
     private(set) var items: [Item]
     var tint = NSColor.black { didSet { if oldValue != tint { recolor() } } }
+    /// Showing and hiding by opacity: hiding the view would make AppKit rebuild its hit areas each time.
+    var isShown = true { didSet { if oldValue != isShown { layer?.opacity = isShown ? 1 : 0; if !isShown { hovered = nil; pressed = nil } } } }
+    override func isAccessibilityHidden() -> Bool { !isShown }
     /// Only a picture: no clicks, no highlight, nothing for VoiceOver.
     var isDecoration = false
     /// A button that is busy: its icon makes room for a spinner and it ignores clicks.
@@ -190,9 +193,9 @@ final class IconStrip: NSView, NSViewToolTipOwner {
         button.setAccessibilityRole(.button); button.setAccessibilityParent(self)
         return button
     }
-    override func hitTest(_ point: NSPoint) -> NSView? { isDecoration ? nil : super.hitTest(point) }
+    override func hitTest(_ point: NSPoint) -> NSView? { isDecoration || !isShown ? nil : super.hitTest(point) }
     override func accessibilityChildren() -> [Any]? {
-        if isDecoration { return [] }
+        if isDecoration || !isShown { return [] }
         for (index, button) in buttons.enumerated() {
             button.setAccessibilityLabel(items[index].title); button.setAccessibilityEnabled(index != busy)
             button.setAccessibilityFrameInParentSpace(cell(index))
